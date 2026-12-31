@@ -1,5 +1,7 @@
 # TBRN Companion
 
+<sub>Starting with v2, this app is called <strong>TBRN Carry</strong>.</sub>
+
 [![Verify](../../actions/workflows/verify.yml/badge.svg)](../../actions/workflows/verify.yml)
 
 **Current version: [1.2.0](../../releases/latest)**
@@ -354,5 +356,3 @@ tool/
 ```
 
 Licensed under the MIT License. See [LICENSE](LICENSE) for details.
-
-P.S. In v2, TBRN Companion is now called **TBRN Carry**.
