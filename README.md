@@ -354,3 +354,5 @@ tool/
 ```
 
 Licensed under the MIT License. See [LICENSE](LICENSE) for details.
+
+P.S. In v2, TBRN Companion is now called **TBRN Carry**.
