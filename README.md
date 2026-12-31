@@ -14,6 +14,8 @@ Keep a daily ledger and plan trips on your phone. You can split a bill with frie
   <img src="docs/v2/pack.png" width="31%" alt="Pack with a checklist and Everyday Essentials">
 </p>
 
+**Try the guided tour** in **Settings → Help → Tutorial**. You can practise recording a purchase, completing a journey or packing a bag with sample records. Leave the tour to return to your own data.
+
 ## Why I built it
 
 Say I pay for the bus and you pick up lunch. By the time we add rooms and tickets, we have to go through the receipts again to work out who owes whom. I wanted a way to settle up without asking everyone to create an account.
