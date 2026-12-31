@@ -13,7 +13,9 @@ import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/screens/transactions/expense_detail_screen.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/theme/app_tokens.dart';
 
+import 'test_viewports.dart';
 import 'visual_smoke_test.dart' show initTestStorage;
 
 /// Records what was launched instead of leaving the app.
@@ -110,6 +112,13 @@ void main() {
   }
 
   group('an expense recorded at a place can be opened in maps', () {
+    // The Place row is an EMPTY control until a place is named, so it rests
+    // behind Add details even when coordinates were captured.
+    Future<void> revealPlace(WidgetTester tester) async {
+      await tester.tap(find.byKey(const ValueKey('transaction-add-details')));
+      await tester.pumpAndSettle();
+    }
+
     // Reported from the field: spend 500 on food somewhere, open the
     // transaction, and there is no way to get to the place. The coordinates were
     // on the screen as READ-ONLY TEXT -- a number to read and nothing to do
@@ -119,13 +128,54 @@ void main() {
         tester,
         _expenseAt(lat: _here.latitude, lng: _here.longitude),
       );
+      expect(find.text('Place'), findsNothing);
+      await revealPlace(tester);
 
-      // The coordinates were always shown; what was missing is the action.
-      expect(find.text('Coordinates'), findsOneWidget);
+      // The captured position is a fact even when it was never named, and the
+      // action that turns it into a pin lives on the Place row.
+      expect(find.text('Place'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('transaction-open-in-maps')),
         findsOneWidget,
       );
+    });
+
+    testWidgets('the place value itself opens Maps and shares the right edge', (
+      tester,
+    ) async {
+      await pumpDetail(
+        tester,
+        _expenseAt(lat: _here.latitude, lng: _here.longitude),
+      );
+      await revealPlace(tester);
+
+      // No trailing map icon: the VALUE is the action, in tertiary ink.
+      expect(find.byIcon(Icons.map_outlined), findsNothing);
+      final action = find.byKey(const ValueKey('transaction-open-in-maps'));
+      expect(tester.widget<InkWell>(action), isA<InkWell>());
+
+      final value = tester.widget<Text>(
+        find.descendant(of: action, matching: find.byType(Text)),
+      );
+      final tokens = AppTokens.of(tester.element(find.text('Place')));
+      // On the slip the value is slip ink, not the page's tertiary ink.
+      expect(value.style?.color, tokens.slipInk);
+      expect(value.textAlign, TextAlign.right);
+
+      // Every value ends on the same right edge, whether or not it is the
+      // tappable Place value.
+      final values = find.byWidgetPredicate(
+        (widget) => widget is Text && widget.textAlign == TextAlign.right,
+      );
+      final rights = tester
+          .widgetList<Text>(values)
+          .map((widget) => tester.getRect(find.byWidget(widget)).right)
+          .toList();
+      expect(rights.length, greaterThanOrEqualTo(4));
+      for (final right in rights) {
+        expect(right, closeTo(rights.first, 0.5));
+      }
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('it opens the exact coordinates, not a search', (tester) async {
@@ -133,6 +183,7 @@ void main() {
         tester,
         _expenseAt(lat: _here.latitude, lng: _here.longitude),
       );
+      await revealPlace(tester);
 
       await tester.tap(find.byKey(const ValueKey('transaction-open-in-maps')));
       await tester.pumpAndSettle();
@@ -154,6 +205,7 @@ void main() {
           name: 'Dinner by the lake',
         ),
       );
+      await revealPlace(tester);
 
       await tester.tap(find.byKey(const ValueKey('transaction-open-in-maps')));
       await tester.pumpAndSettle();
@@ -180,10 +232,60 @@ void main() {
         ),
       );
 
-      expect(find.text('Coordinates'), findsNothing);
       expect(
         find.byKey(const ValueKey('transaction-open-in-maps')),
         findsNothing,
+      );
+    });
+  });
+
+  group('deleting from the detail screen is recoverable', () {
+    testWidgets('the row goes to the trash, not out of the database', (
+      tester,
+    ) async {
+      final expense = Expense(
+        amount: 500,
+        category: ExpenseCategory.food,
+        description: 'Recoverable dinner',
+        date: DateTime.now(),
+      );
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final provider = await pumpDetail(tester, expense);
+
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('transaction-delete')));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      expect(find.text('Move this transaction to the trash?'), findsOneWidget);
+
+      await tester.runAsync(() async {
+        await tester.tap(
+          find.byKey(const ValueKey('transaction-delete-confirm')),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      });
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      expect(
+        provider.transactions.where((t) => t.id == expense.id),
+        isEmpty,
+        reason: 'a trashed row must leave the live ledger',
+      );
+      final trashed = await tester.runAsync(
+        () => provider.loadTrashedTransactions(),
+      );
+      expect(
+        trashed!.map((t) => t.id),
+        contains(expense.id),
+        reason:
+            'Settings → Trash must be able to restore it; a hard delete here '
+            'was the data-loss bug',
       );
     });
   });

@@ -11,8 +11,8 @@ import 'app_theme.dart';
 /// WHY THIS EXISTS. A category colour is DATA — one hex per category in
 /// `expense_category_meta.dart`, carrying the hue that makes the category
 /// recognisable. But it is drawn on a page, on a flat list row and on a raised
-/// card, in EITHER brightness, and now in five palettes. Stage 0b made 28 fixed
-/// hexes clear 3:1 on TBRN's two pages; they do not clear it on Gruvbox's raised
+/// card, in EITHER brightness, and in every palette. Stage 0b made 28 fixed
+/// hexes clear 3:1 on the original palette's two pages; they do not clear it on Gruvbox's raised
 /// card (Travel 2.20, Snacks 1.86) or on Gruvbox's, and there is no set of 28
 /// fixed hexes that clears 3:1 on six different mid-tone surfaces while keeping
 /// every hue recognisable. So the hex stays the identity and the drawn colour is
@@ -30,6 +30,14 @@ import 'app_theme.dart';
 /// change.
 class AppCategoryColour {
   AppCategoryColour._();
+
+  /// The warm ink the built-in registry hexes were tuned against.
+  ///
+  /// It is the hue anchor, not a palette: the registry's browns were chosen
+  /// against this page colour, so the shift measures how far a palette's accent
+  /// sits from it. Kept as a literal so removing a palette cannot silently move
+  /// every category hue.
+  static const Color canonicalAnchor = Color(0xFF4B392F);
 
   /// The ratio a category colour must clear against the surface it sits on.
   static const double minimumContrast = 3.0;
@@ -53,8 +61,9 @@ class AppCategoryColour {
   static List<Color> resolveAll(List<Color> bases, Color surface) {
     if (bases.isEmpty) return const [];
 
-    // Nothing fails, nothing moves. This is TBRN light: the canonical hexes are
-    // what a user sees there and they stay exactly as they are.
+    // Nothing fails, nothing moves. This is the page the hexes were tuned for:
+    // the canonical colours are what a user sees there and they stay exactly as
+    // they are.
     if (bases.every((b) => _contrast(b, surface) >= minimumContrast)) {
       return List.of(bases);
     }
@@ -83,6 +92,16 @@ class AppCategoryColour {
     return [for (final base in bases) _shifted(base, offset)];
   }
 
+  /// One colour rotated to the palette's cast, and in nothing else.
+  ///
+  /// Hue only. Saturation and lightness are left for the contrast pass that
+  /// follows, which is the one place allowed to move them.
+  static Color _hueShifted(Color base, double shift) {
+    if (shift == 0) return base;
+    final hsl = HSLColor.fromColor(base);
+    return hsl.withHue((hsl.hue + shift) % 360).toColor();
+  }
+
   /// One colour moved by [offset] in lightness, and in nothing else.
   ///
   /// Hue and saturation are preserved EXACTLY. A resolver that also adjusted
@@ -103,7 +122,7 @@ class AppCategoryColour {
   ///
   /// THIS is what a call site should use, rather than reading `meta.color`.
   /// Reading the raw hex is what made category colours look pasted onto whichever
-  /// palette was active: the registry hexes were tuned for TBRN's cream page, so
+  /// palette was active: the registry hexes were tuned for the original cream page, so
   /// on Gruvbox's mid-tone card or a near-black dark page they sat at whatever
   /// contrast the tuning happened to land on. Twenty-nine places read the hex
   /// directly, which is why this resolver existed, was tested, and was almost
@@ -117,19 +136,90 @@ class AppCategoryColour {
   /// A CUSTOM category is handed back untouched. The user chose that hex, and
   /// re-deriving it per theme would quietly restyle the one colour in the app
   /// that somebody picked on purpose.
-  static Color forMeta(CategoryMeta meta, Color surface) {
+  static Color forMeta(
+    CategoryMeta meta,
+    Color surface, {
+    ColorScheme? scheme,
+    Color? hueAnchor,
+  }) {
+    // A custom category is the user's hex, in every palette. It is the only
+    // colour in the app somebody picked on purpose, so it is never re-derived.
     if (meta.id.startsWith('custom:')) return meta.color;
     final index = _indexOf(meta.name);
     if (index == null) return meta.color;
-    return _builtInResolved(surface)[index];
+    return _builtInResolved(surface, _shiftOf(scheme, hueAnchor))[index];
   }
+
+  /// The shift for [scheme], or zero when the caller gave no palette.
+  ///
+  /// No palette means the old behaviour: the registry hexes, lightness-resolved.
+  /// That is what keeps [resolveAll] and the surface-only tests honest, and it is
+  /// what a caller with no theme in hand still gets.
+  static double _shiftOf(ColorScheme? scheme, Color? hueAnchor) {
+    if (scheme == null && hueAnchor == null) return 0;
+    if (scheme == null) return _hueShiftFrom(HSLColor.fromColor(hueAnchor!));
+    return hueShiftFor(scheme, hueAnchor: hueAnchor);
+  }
+
+  /// Whether a colour is saturated enough to be a hue anchor at all.
+  ///
+  /// A grey has a hue on the wheel, but it is noise: rotating the whole category
+  /// palette to follow `#808080` would invent a cast the palette does not have.
+  static bool _isUsableAnchor(HSLColor colour) => colour.saturation >= 0.15;
+
+  /// How far the active palette's accent sits from the canonical registry hue.
+  ///
+  /// WHY THIS EXISTS. Resolving each category to 3:1 keeps it READABLE on every
+  /// palette but not RECOGNISABLE as that palette: hue was preserved exactly, so
+  /// on Gruvbox the categories stayed the registry's warm browns and only their
+  /// lightness moved. The app looked like one palette with the lights dimmed.
+  ///
+  /// One shift, computed once from the scheme, applied to every built-in. One
+  /// shift rather than one per colour, because a per-colour rotation would break
+  /// the family separation the resolver's lightness pass is built around.
+  ///
+  /// Clamped to +-60 degrees so a category keeps its semantic family: food stays
+  /// warm and travel stays cool even when the palette's accent is on the far side
+  /// of the wheel. A palette with no usable accent (grey, or a near-grey primary
+  /// AND secondary) asks for no shift, because there is no cast to follow.
+  ///
+  /// [hueAnchor] lets a caller with the richer warm/cool accent pair pass the
+  /// warm one in; the scheme's primary is the default.
+  static double hueShiftFor(ColorScheme scheme, {Color? hueAnchor}) {
+    final primary = HSLColor.fromColor(hueAnchor ?? scheme.primary);
+    final anchor = _isUsableAnchor(primary)
+        ? primary
+        : HSLColor.fromColor(scheme.secondary);
+    return _hueShiftFrom(anchor);
+  }
+
+  /// [anchor]'s hue minus the canonical hue, normalised to +-180, clamped.
+  static double _hueShiftFrom(HSLColor anchor) {
+    final canonicalHue = HSLColor.fromColor(canonicalAnchor).hue;
+    var shift = anchor.hue - canonicalHue;
+    if (shift > 180) shift -= 360;
+    if (shift < -180) shift += 360;
+    shift = shift.clamp(-_maximumHueShift, _maximumHueShift);
+    if (!_isUsableAnchor(anchor)) shift = 0;
+    return shift;
+  }
+
+  /// The widest rotation allowed, in degrees.
+  ///
+  /// Sixty leaves the families in place: a warm category stays warm, a cool one
+  /// stays cool, and the cast still visibly follows the palette.
+  static const double _maximumHueShift = 60.0;
 
   /// Every built-in category's colour on [surface], keyed by category id.
   ///
   /// For a caller drawing several slices at once, so a single [resolveAll]
   /// serves all of them and they keep their separation from each other.
-  static Map<String, Color> allBuiltInOn(Color surface) {
-    final resolved = _builtInResolved(surface);
+  static Map<String, Color> allBuiltInOn(
+    Color surface, {
+    ColorScheme? scheme,
+    Color? hueAnchor,
+  }) {
+    final resolved = _builtInResolved(surface, _shiftOf(scheme, hueAnchor));
     return {
       for (var i = 0; i < _builtInOrder.length; i++)
         _builtInOrder[i].name: resolved[i],
@@ -162,12 +252,13 @@ class AppCategoryColour {
 
   static int? _indexOf(String name) => _indexByName[name];
 
-  /// The resolved set for [surface], memoised per surface.
+  /// The resolved set for a surface AND a hue shift, memoised together.
   ///
-  /// The memo is on the [Color] itself, so the two or three surfaces a screen
-  /// actually draws on are resolved once rather than on every rebuild, and a
-  /// palette change lands on a different key so it cannot serve a stale answer.
-  static final Expando<List<Color>> _cache = Expando('categoryColours');
+  /// The key is the pair on purpose. Keying by surface alone was correct while
+  /// the answer depended only on the surface; now that the palette rotates the
+  /// hues, a surface-keyed cache would hand a theme switch the previous palette's
+  /// answer and the shift would appear to do nothing.
+  static final Map<(int, int), List<Color>> _cache = {};
 
   /// WHY THE SET IS RESOLVED PER FAMILY, not all at once.
   ///
@@ -187,8 +278,12 @@ class AppCategoryColour {
   /// uniform move is kept, because that is where the crowding is: the warm
   /// browns really are all sitting in one narrow band and really do need to move
   /// together.
-  static List<Color> _builtInResolved(Color surface) {
-    return _cache[surface] ??= _resolveByFamily(surface);
+  static List<Color> _builtInResolved(Color surface, double shift) {
+    // Quantised to a hundredth of a degree: the shift comes from 8-bit colours,
+    // so two palettes that agree to a hundredth are the same cast and should
+    // share an entry rather than double the cache.
+    final key = (surface.toARGB32(), (shift * 100).round());
+    return _cache[key] ??= _resolveByFamily(surface, shift);
   }
 
   /// Six hue bands, assigned by the colour's own hue rather than by its id.
@@ -215,7 +310,7 @@ class AppCategoryColour {
   static const int _pink = 5;
   static const int _familyCount = 6;
 
-  static List<Color> _resolveByFamily(Color surface) {
+  static List<Color> _resolveByFamily(Color surface, double shift) {
     // Bucket the indices by family, keeping the original order inside each so the
     // result is still index-aligned with `_builtInOrder`.
     final buckets = List.generate(_familyCount, (_) => <int>[]);
@@ -227,27 +322,20 @@ class AppCategoryColour {
       _builtInOrder.length,
       const Color(0xFF000000),
     );
-    final familyOf = List<int>.filled(_builtInOrder.length, 0);
-    for (var f = 0; f < _familyCount; f++) {
-      for (final i in buckets[f]) {
-        familyOf[i] = f;
-      }
-    }
-
     for (final bucket in buckets) {
       if (bucket.isEmpty) continue;
       final resolved = resolveAll([
-        for (final i in bucket) _builtInOrder[i].color,
+        for (final i in bucket) _hueShifted(_builtInOrder[i].color, shift),
       ], surface);
       for (var k = 0; k < bucket.length; k++) {
         out[bucket[k]] = resolved[k];
       }
     }
 
-    return _repairCrossFamily(out, familyOf, surface);
+    return _repairCrossFamily(out, surface);
   }
 
-  /// THE B HALF: separate pairs that the per-family moves pushed together.
+  /// THE B HALF: separate pairs that the family moves pushed together.
   ///
   /// Per-family offsets fix crowding WITHIN a family, and they introduce a
   /// different defect: nothing stops one family landing on another. Warm pushed
@@ -255,53 +343,111 @@ class AppCategoryColour {
   /// the income "Other Income" arrived at the SAME colour -- 0 apart, the worst
   /// possible outcome. Shopping and Gift went from 572 to 131 the same way.
   ///
-  /// So after the families have each moved, any CROSS-family pair that fell below
-  /// the floor is walked apart. The member with more room is the one that moves,
-  /// and it moves in lightness only, AWAY from its partner and towards whichever
-  /// end of the background already gives it contrast -- so it cannot break the
-  /// 3:1 it just earned.
+  /// SAME-FAMILY PAIRS ARE INCLUDED, and they are why this pass cannot assume the
+  /// uniform move preserved everything. That assumption held while the resolver
+  /// only changed lightness: two warm reds moved by the same offset kept their
+  /// RGB distance. The palette shift rotates hue as well, and on one dark palette
+  /// +14.9 degree turn lands `Health` (canonical hue 0) and `Gift` (canonical 350)
+  /// 59 apart where they were 251 -- the rotation pushes the magenta-red toward
+  /// the orange-red. A cross-family-only pass left the worst pair in the set
+  /// untouched, so the name is historical: this checks every pair now.
   ///
-  /// Pairs inside one family are left alone. They are the ones the uniform move
-  /// exists to preserve, and separating them individually is the failure the
-  /// original comment warns about.
+  /// The repair is a coordinate descent, not a pairwise push. Each colour is
+  /// offered the whole lightness band and takes the value that minimises its
+  /// total squared separation deficit against EVERY other colour, subject to 3:1
+  /// contrast and to staying a colour. A push was tried first and cycled: on
+  /// Mocha, Gear away from Utilities landed on Freelance, and the next pass pushed
+  /// it back. Scoring against all neighbours escapes that loop, and because only
+  /// one colour changes per evaluation, the set's total cost cannot rise.
+  ///
+  /// The family-resolved lightness is the anchor. Where two values tie on cost,
+  /// the one nearer the anchor wins, so the palette's own look survives unless a
+  /// collision actually forces the colour away from it.
   ///
   /// Bounded rather than unbounded: a full separation is not always reachable by
   /// lightness alone, and looping forever on an impossible pair would hang a
   /// frame. What is unreachable is reported by the test, not silently accepted.
-  static List<Color> _repairCrossFamily(
-    List<Color> colours,
-    List<int> familyOf,
-    Color surface,
-  ) {
-    final out = List<Color>.of(colours);
-    final goLighter = _luminance(surface) < 0.45;
+  static List<Color> _repairCrossFamily(List<Color> colours, Color surface) {
+    // HSL, not Color, for the working set. Every move is a lightness change, and
+    // round-tripping through 8-bit RGB on each step accumulates hue error: a
+    // low-saturation `Travel` drifted 4.5 degrees across a handful of nudges.
+    // Keeping the working value in HSL means the hue is set once, by the palette
+    // shift, and never re-derived from a rounded pixel.
+    final out = [for (final colour in colours) HSLColor.fromColor(colour)];
+    // The family-resolved lightness. A repair that reaches the same collision
+    // score from two lightnesses should return the one nearer this anchor: the
+    // uniform family move is what carries the palette's look, and the repair is
+    // only allowed to overrule it where a collision actually forces it.
+    final anchors = [for (final hsl in out) hsl.lightness];
 
     for (var pass = 0; pass < _repairPasses; pass++) {
-      var moved = false;
+      var improved = false;
 
       for (var i = 0; i < out.length; i++) {
-        for (var j = i + 1; j < out.length; j++) {
-          if (familyOf[i] == familyOf[j]) continue;
-          if (_separation(out[i], out[j]) >= _minimumSeparation) continue;
+        final current = out[i];
+        final currentCost = _collisionCost(out, i, current);
+        if (currentCost == 0) continue;
 
-          // Move the one that can afford it, in whichever direction its own
-          // contrast already points. Moving the darker one lighter on a dark
-          // surface keeps both readable; moving it darker would undo the 3:1 the
-          // resolve pass just bought.
-          final slack =
-              _contrast(out[i], surface) - AppCategoryColour.minimumContrast;
-          final iCanMove = slack.abs() >= 0.02;
-          final target = iCanMove ? i : j;
-          final away = goLighter ? 1 : -1;
+        var best = current;
+        var bestCost = currentCost;
+        var bestDistance = (current.lightness - anchors[i]).abs();
 
-          out[target] = _shifted(out[target], away * _repairStep);
-          moved = true;
+        for (var step = 0; step <= _lightnessSteps; step++) {
+          final lightness = _minimumLightness + step * _lightnessStepSize;
+          if ((lightness - current.lightness).abs() < 1e-9) continue;
+
+          final candidate = current.withLightness(lightness);
+          if (!_isVividEnough(candidate)) continue;
+          if (_contrast(candidate.toColor(), surface) <
+              AppCategoryColour.minimumContrast + _contrastMargin) {
+            continue;
+          }
+
+          final cost = _collisionCost(out, i, candidate);
+          final distance = (lightness - anchors[i]).abs();
+          final better =
+              cost < bestCost - 1e-9 ||
+              (cost < bestCost + 1e-9 && distance < bestDistance - 1e-9);
+          if (better) {
+            best = candidate;
+            bestCost = cost;
+            bestDistance = distance;
+          }
+        }
+
+        if (bestCost < currentCost - 1e-9) {
+          out[i] = best;
+          improved = true;
         }
       }
 
-      if (!moved) break;
+      if (!improved) break;
     }
-    return out;
+
+    return [for (final hsl in out) hsl.toColor()];
+  }
+
+  /// How much separation damage [candidate] does from [index]'s position.
+  ///
+  /// Sum of squared deficits across every other colour. Squared so one badly
+  /// merged pair weighs more than several pairs a few units under the floor,
+  /// which is the failure that matters: an invisible slice boundary, not a
+  /// borderline one.
+  static double _collisionCost(
+    List<HSLColor> colours,
+    int index,
+    HSLColor candidate,
+  ) {
+    final colour = candidate.toColor();
+    var cost = 0.0;
+    for (var k = 0; k < colours.length; k++) {
+      if (k == index) continue;
+      final distance = _separation(colour, colours[k].toColor());
+      if (distance >= _minimumSeparation) continue;
+      final deficit = _minimumSeparation - distance;
+      cost += deficit * deficit;
+    }
+    return cost;
   }
 
   /// How far apart two colours must read, on the same luma-weighted measure
@@ -323,8 +469,33 @@ class AppCategoryColour {
     return dr * dr * 0.30 + dg * dg * 0.59 + db * db * 0.11;
   }
 
-  static const int _repairPasses = 40;
-  static const double _repairStep = 0.02;
+  static const int _repairPasses = 24;
+
+  /// The lightness band the repair may move within.
+  ///
+  /// Not 0..1: at either extreme HSL loses saturation, and a category that
+  /// becomes white or black has stopped being a category colour. These bounds
+  /// still leave plenty of contrast on every surface the app paints on.
+  static const double _minimumLightness = 0.08;
+
+  /// The grid a repaired colour may land on: 0.08 through 0.92 in 0.01 steps.
+  ///
+  /// A coarse step is fine: the separation measure needs roughly 0.05 of
+  /// lightness between two otherwise identical hues, and a 0.01 grid leaves room
+  /// for several distinct levels in that band.
+  static const double _lightnessStepSize = 0.01;
+  static const int _lightnessSteps = 84;
+
+  /// Extra contrast a repair move must keep, so the 8-bit round trip cannot land
+  /// a candidate a hair under the 3:1 floor.
+  static const double _contrastMargin = 0.02;
+
+  /// Whether [colour] still reads as a colour rather than as a grey.
+  ///
+  /// The test floor is 0.05; the margin keeps the 8-bit round trip from landing
+  /// just under it.
+  static bool _isVividEnough(HSLColor colour) =>
+      HSVColor.fromColor(colour.toColor()).saturation > 0.06;
 
   static double _contrast(Color a, Color b) {
     final la = _luminance(a);
@@ -350,13 +521,24 @@ class AppCategorySurfaces {
 
   /// The page, a flat list row, and a raised card, in that order.
   ///
-  /// Derived from the active scheme rather than named per palette, so a new
+  /// Derived from the active theme rather than named per palette, so a new
   /// palette is covered by being a real theme rather than by being added to a
   /// list somewhere.
-  static List<(String name, Color surface)> forScheme(ColorScheme scheme) => [
-    ('page', scheme.surface),
-    ('flat row', AppSurfaces.specFor(AppSurfaceTier.flat, scheme).color),
-    ('raised card', AppSurfaces.specFor(AppSurfaceTier.raised, scheme).color),
+  ///
+  /// Takes a [ThemeData], not a [ColorScheme], for the page: the scaffold is
+  /// `spec.background` and the scheme's `surface` is `spec.surfaceLow`. Those are
+  /// the same colour only in the original light palette, so a scheme-only helper would silently
+  /// check every other palette against a surface the page never uses.
+  static List<(String name, Color surface)> forTheme(ThemeData theme) => [
+    ('page', theme.scaffoldBackgroundColor),
+    (
+      'flat row',
+      AppSurfaces.specFor(AppSurfaceTier.flat, theme.colorScheme).color,
+    ),
+    (
+      'raised card',
+      AppSurfaces.specFor(AppSurfaceTier.raised, theme.colorScheme).color,
+    ),
   ];
 
   /// The colour for a category tint, given the surface its widget stands on.
@@ -370,7 +552,7 @@ class AppCategorySurfaces {
   /// shorthand — "a widget not inside a card is on the page" — is wrong: the
   /// page is `Theme.of(context).scaffoldBackgroundColor`, which `_base` fills
   /// from `spec.background`, and `scheme.surface` is a DIFFERENT token
-  /// (`spec.surfaceLow`). The two are equal only in TBRN light; in the other
+  /// (`spec.surfaceLow`). The two are equal only in one light palette; in the other
   /// five specs, resolving against `scheme.surface` would tune every tint
   /// against a background nothing is painted on. So there is deliberately no
   /// default: naming the surface is the entire point of this method.
@@ -393,7 +575,7 @@ class AppCategorySurfaces {
     return AppCategoryColour.forMeta(meta, switch (tier) {
       null => page!,
       final t => AppSurfaces.specFor(t, scheme).color,
-    });
+    }, scheme: scheme);
   }
 }
 
@@ -411,7 +593,14 @@ class AppCategorySurfaces {
 class AppChartColors {
   AppChartColors._();
 
-  /// The spend ramp, LOWEST SPEND FIRST.
+  /// The spend ramp, LOWEST SPEND FIRST, resolved against the surface the grid
+  /// is painted on.
+  ///
+  /// [on] is required. The caller knows the card; this class does not. The old
+  /// default used `scheme.surface`, which is `spec.surfaceLow`, while the
+  /// heatmap's card is `spec.surfaceContainerHigh` (dark) or
+  /// `spec.surfaceContainerLowest` (light): a different token in every spec, so
+  /// every step was tuned against a surface the grid was not on.
   ///
   /// Deliberately NOT derived from `primary`. More spending ramping toward the
   /// primary reads as SELECTED rather than as cost, which is why the heatmap card
@@ -419,14 +608,15 @@ class AppChartColors {
   ///
   /// Separate steps per brightness because a faint red on cream and a faint red
   /// on near-black are different contrast problems.
-  static List<Color> spendRamp(ColorScheme scheme) => _rampFor(
-    HSLColor.fromColor(
-      scheme.brightness == Brightness.dark
-          ? const Color(0xFFD96A50)
-          : const Color(0xFFB5452C),
-    ),
-    against: scheme.surface,
-  );
+  static List<Color> spendRamp(ColorScheme scheme, {required Color on}) =>
+      _rampFor(
+        HSLColor.fromColor(
+          scheme.brightness == Brightness.dark
+              ? const Color(0xFFD96A50)
+              : const Color(0xFFB5452C),
+        ),
+        against: on,
+      );
 
   /// Five steps of one hue, generated so the CONSTRAINTS hold by construction.
   ///
@@ -450,12 +640,18 @@ class AppChartColors {
     final goLighter = against.computeLuminance() < 0.45;
     final start = _firstLightnessClearing(base, against, goLighter);
 
+    // DISTRIBUTE over a bounded band, not a fixed 0.11 per step. On a dark card
+    // the old arithmetic took the fifth step to L=1.0 — pure white — so the
+    // heatmap's "more" swatch and the map's spending markers disappeared into
+    // the page. The band still moves away from the background, but stops at a
+    // lightness where the hue is still a hue.
+    final end = goLighter ? math.max(start, 0.88) : math.min(start, 0.12);
+    final delta = (end - start) / (steps - 1);
+
     for (var i = 0; i < steps; i++) {
-      // AWAY from the background, not always up. Walking lightness up on a light
-      // card walks it INTO the page, so the top steps vanish — which is the same
-      // failure as a faint bottom step, from the other end.
-      final delta = goLighter ? i * 0.11 : -i * 0.11;
-      result.add(base.withLightness((start + delta).clamp(0.0, 1.0)).toColor());
+      result.add(
+        base.withLightness((start + delta * i).clamp(0.0, 1.0)).toColor(),
+      );
     }
     return result;
   }
@@ -496,7 +692,7 @@ class AppChartColors {
   ///
   /// Its own number rather than "the empty token at some fraction", and the
   /// reason is a measured failure: with both tokens searched up to a single
-  /// floor, TBRN light resolved empty to 1.6051:1 and dead to 1.6061:1 —
+  /// floor, one light palette resolved empty to 1.6051:1 and dead to 1.6061:1 —
   /// indistinguishable, which is the bug this whole change exists to fix
   /// arriving through the front door.
   static const double deadFloor = 1.2;
@@ -518,14 +714,16 @@ class AppChartColors {
   ///
   /// Empty is DARKER than the card on a light theme and LIGHTER on a dark one,
   /// because it is a filled box in an outline rather than a hole in the page.
-  static Color heatmapEmpty(ColorScheme scheme) => _structureInk(
-    scheme,
-    // A starting guess only. The search walks it UP until the MEASURED contrast
-    // against the card clears [structureFloor], so a palette where this guess is
-    // too timid cannot produce an invisible grid.
-    start: 0.16,
-    floor: structureFloor,
-  );
+  static Color heatmapEmpty(ColorScheme scheme, {required Color on}) =>
+      _structureInk(
+        scheme,
+        on: on,
+        // A starting guess only. The search walks it UP until the MEASURED
+        // contrast against the card clears [structureFloor], so a palette where
+        // this guess is too timid cannot produce an invisible grid.
+        start: 0.16,
+        floor: structureFloor,
+      );
 
   /// A cell that is not part of the month at all: before the first, after the
   /// last. DEAD SPACE, and it must read as padding rather than as a quiet day.
@@ -535,15 +733,14 @@ class AppChartColors {
   /// understand that the outer cells are padding. A month with gaps in it is
   /// still a calendar; a grid whose padding looks like a quiet week is a chart
   /// lying about its own shape.
-  static Color heatmapDead(ColorScheme scheme) =>
-      _structureInk(scheme, start: 0.06, floor: deadFloor);
+  static Color heatmapDead(ColorScheme scheme, {required Color on}) =>
+      _structureInk(scheme, on: on, start: 0.06, floor: deadFloor);
 
   /// Ink mixed toward the palette's own `onSurface` until it reads against the
-  /// card the heatmap is drawn on.
+  /// [on] card the heatmap is drawn on.
   ///
-  /// The card comes from the scheme rather than a named token, so this holds for
-  /// every palette including the ones added later, without being told about
-  /// them.
+  /// The card is supplied by the caller rather than read from the scheme, because
+  /// `scheme.surface` is not the raised card the grid sits on.
   ///
   /// Walked in 100 steps because the contrast ratio is NOT linear in the mix
   /// factor: one coarse step either overshoots -- a dead cell that reads as an
@@ -557,7 +754,7 @@ class AppChartColors {
   /// The floor is the specification and the token is derived from it, never the
   /// other way round. Every earlier attempt in this file specified a mix fraction
   /// per token and then checked it, which is how a fraction that is invisible on
-  /// one palette passed review and failed on TBRN light.
+  /// one palette passed review and failed on a light palette.
   ///
   /// Searched rather than solved because contrast is not linear in a lightness or
   /// mix step: the same 0.07 that reads on one palette is nothing on another.
@@ -565,10 +762,11 @@ class AppChartColors {
   /// the starting guess gets it.
   static Color _structureInk(
     ColorScheme scheme, {
+    required Color on,
     required double start,
     required double floor,
   }) {
-    final card = scheme.surface;
+    final card = on;
     final ink = scheme.onSurface;
 
     // Toward ink on a DARK card, away from it on a light one: a filled box is
@@ -611,9 +809,10 @@ class AppChartColors {
 
   /// How many steps the ramp offers. A function of the ramp, not a constant, so a
   /// palette with a different-length ramp cannot have a legend claiming another.
-  static int rampLength(ColorScheme scheme) => spendRamp(scheme).length;
+  static int rampLength(ColorScheme scheme, {required Color on}) =>
+      spendRamp(scheme, on: on).length;
 
-  /// The ramp step for [intensity] in 0..1.
+  /// The ramp step for [intensity] in 0..1, on the [on] surface.
   ///
   /// The faintest step is the ramp's FIRST entry rather than a low-alpha version
   /// of its top: an alpha over the cell surface puts the faint end near the empty
@@ -623,12 +822,31 @@ class AppChartColors {
   /// Zero returns [heatmapEmpty]. That is the zero-max decision: a month whose
   /// only spending is another participant's trip expense has a per-day maximum of
   /// zero, and every day reads as an empty cell rather than dividing by it.
-  static Color spendStep(ColorScheme scheme, double intensity) {
-    final ramp = spendRamp(scheme);
-    if (intensity <= 0) return heatmapEmpty(scheme);
+  static Color spendStep(
+    ColorScheme scheme,
+    double intensity, {
+    required Color on,
+  }) {
+    final ramp = spendRamp(scheme, on: on);
+    if (intensity <= 0) return heatmapEmpty(scheme, on: on);
     final index = (intensity * ramp.length).ceil().clamp(1, ramp.length) - 1;
     return ramp[index];
   }
+
+  /// The outline that turns seven columns of cells into a GRID.
+  ///
+  /// Was a fixed `onSurface.withValues(alpha: 0.14)`. An alpha is a different
+  /// colour on every card, so the same hairline shouted on one palette and
+  /// vanished on another. This is derived to a measured contrast against the
+  /// card, like the empty and dead cells, so it is visible everywhere without
+  /// becoming a heavy border.
+  ///
+  /// A lower floor than [structureFloor] on purpose: this is the seam BETWEEN
+  /// cells, not a cell. It has to be findable, not to compete with the month.
+  static const double outlineFloor = 1.35;
+
+  static Color cellOutline(ColorScheme scheme, {required Color on}) =>
+      _structureInk(scheme, on: on, start: 0.06, floor: outlineFloor);
 
   /// [colour] moved [amount] toward black, in HSL lightness.
   ///

@@ -1,9 +1,49 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!--
-      The icon's background layer. Cream, the app's own light surface colour, so
-      the launcher icon and the app agree instead of the launcher supplying a
-      default blue.
+      Launcher-icon grounds, one per palette, colour and mono. The launcher icon
+      follows the in-app palette (Solitude by default) and can be switched to the
+      flat mono mark, so each adaptive icon points at its own ground instead of a
+      single shared cream or, worse, Android's default blue.
+
+      The old `ic_launcher_background` is kept for the legacy icon that the app
+      no longer points at.
     -->
     <color name="ic_launcher_background">#F0E1CA</color>
+
+    <!-- Solitude: cold grey, steel and ink -->
+    <color name="ic_launcher_solitude_background">#151921</color>
+    <color name="ic_launcher_solitude_mono_background">#1B1F29</color>
+    <!-- Catppuccin Mocha: pastel blue on deep indigo -->
+    <color name="ic_launcher_catppuccin_background">#201E2D</color>
+    <color name="ic_launcher_catppuccin_mono_background">#21212E</color>
+    <!-- Gruvbox dark: earth and amber -->
+    <color name="ic_launcher_gruvbox_background">#272727</color>
+    <color name="ic_launcher_gruvbox_mono_background">#292A2C</color>
+    <!-- Dot: black, white and one red -->
+    <color name="ic_launcher_dot_background">#000000</color>
+    <color name="ic_launcher_dot_mono_background">#0A0A0C</color>
+    <!-- Nord: Polar Night ground, Snow Storm paper -->
+    <color name="ic_launcher_nord_background">#2E3440</color>
+    <color name="ic_launcher_nord_mono_background">#2E3440</color>
+    <!-- Tokyo Night: indigo page, neon ink -->
+    <color name="ic_launcher_tokyonight_background">#1A1B26</color>
+    <color name="ic_launcher_tokyonight_mono_background">#1A1B26</color>
+    <!-- Everforest: forest ground -->
+    <color name="ic_launcher_everforest_background">#2D353B</color>
+    <color name="ic_launcher_everforest_mono_background">#2D353B</color>
+    <!-- Rosé Pine: pine and ink ground -->
+    <color name="ic_launcher_rosepine_background">#191724</color>
+    <color name="ic_launcher_rosepine_mono_background">#191724</color>
+
+    <!--
+      The no-snapshot placeholder's two text roles. Taken from Solitude dark:
+      the title is `onSurface` and the body the steel `tertiary`, because
+      `secondary` (#798186) measures 4.3:1 on the empty card's #161C21 ground
+      and would miss the 4.5:1 body floor. The empty card is the one widget
+      state with no snapshot to carry the active palette, so it falls back to
+      the app's default palette instead of a literal in the layout.
+    -->
+    <color name="widget_empty_title">#FFCACCCC</color>
+    <color name="widget_empty_body">#FF8DA9C4</color>
 </resources>

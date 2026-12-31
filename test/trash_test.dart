@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,6 +13,7 @@ import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/screens/trash_screen.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/utils/format.dart';
 import 'package:daily_companion/widgets/empty_state.dart';
 
 import 'test_viewports.dart';
@@ -37,6 +40,24 @@ Expense _expense(
     date: date ?? DateTime.now(),
     journeyId: journeyId,
     paidByParticipantId: paidByParticipantId,
+  );
+}
+
+Journey _sharedJourney(String id) {
+  return Journey(
+    id: id,
+    origin: 'Kathmandu',
+    destination: 'Pokhara',
+    startTime: DateTime(2026, 3, 4),
+    participants: [
+      TripParticipant(id: 'me', name: 'Me', createdAt: DateTime(2026, 3, 1)),
+      TripParticipant(
+        id: 'sita',
+        name: 'Sita',
+        createdAt: DateTime(2026, 3, 1),
+      ),
+    ],
+    localParticipantId: 'me',
   );
 }
 
@@ -405,6 +426,200 @@ void main() {
       expect(all, hasLength(1));
     });
 
+    Future<TransactionProvider> sharedTripWith(
+      List<String> descriptions,
+    ) async {
+      await StorageService().addJourney(
+        Journey(
+          id: 'trip-1',
+          origin: 'Kathmandu',
+          destination: 'Pokhara',
+          startTime: DateTime(2026, 3, 4),
+          participants: [
+            TripParticipant(
+              id: 'me',
+              name: 'Me',
+              createdAt: DateTime(2026, 3, 1),
+            ),
+            TripParticipant(
+              id: 'sita',
+              name: 'Sita',
+              createdAt: DateTime(2026, 3, 1),
+            ),
+          ],
+          localParticipantId: 'me',
+        ),
+      );
+
+      final provider = TransactionProvider();
+      await provider.loadTransactionsForMonth(2026, 3);
+      provider.setLocalParticipant('trip-1', 'me');
+      for (final description in descriptions) {
+        await provider.addTransaction(
+          _expense(
+            100,
+            ExpenseCategory.food,
+            date: DateTime(2026, 3, 4),
+            description: description,
+            journeyId: 'trip-1',
+            paidByParticipantId: 'me',
+          ),
+        );
+      }
+      return provider;
+    }
+
+    test(
+      'permanently deleting a shared-trip expense tombstones the journey',
+      () async {
+        // moveToTrash drops the row from BOTH caches, so deleteForever cannot
+        // find it there. Without a tombstone the next re-shared file puts the
+        // expense straight back, which is exactly what the tombstone exists to
+        // stop.
+        final provider = await sharedTripWith(['Trip lunch']);
+        final id = provider.transactions.single.id;
+
+        expect(await provider.moveToTrash(id), isTrue);
+        await settleProvider(provider);
+
+        expect(await provider.deleteForever(id), isTrue);
+        await settleProvider(provider);
+
+        expect(
+          (await StorageService().getJourney('trip-1'))!.removedIds,
+          contains(id),
+        );
+      },
+    );
+
+    test('emptying the trash tombstones every shared-trip expense', () async {
+      final provider = await sharedTripWith(['Trip lunch', 'Trip taxi']);
+      final ids = provider.transactions.map((t) => t.id).toList();
+      for (final id in ids) {
+        expect(await provider.moveToTrash(id), isTrue);
+      }
+      await settleProvider(provider);
+
+      expect(await provider.emptyTrash(), 2);
+      await settleProvider(provider);
+
+      expect(
+        (await StorageService().getJourney('trip-1'))!.removedIds,
+        containsAll(ids),
+      );
+    });
+
+    test(
+      'a failing journey read does not report a successful delete as failed',
+      () async {
+        final provider = await sharedTripWith(['Trip lunch']);
+        final id = provider.transactions.single.id;
+
+        expect(await provider.moveToTrash(id), isTrue);
+        await settleProvider(provider);
+
+        // A MALFORMED journey, so getJourney throws while decoding rather
+        // than returning null. The read used to sit outside the try in
+        // _noteRemovalOnJourney: the row was really deleted, but the throw
+        // made deleteTransaction report false, and deleteForever then skipped
+        // the tombstone it only writes after a confirmed delete.
+        await Hive.box<Map>(StorageService.journeysBox)
+            .put('trip-1', {'id': 42});
+
+        expect(await provider.deleteForever(id), isTrue);
+        await settleProvider(provider);
+
+        expect(await provider.loadTrashedTransactions(), isEmpty);
+        expect(await StorageService().getAllTransactions(), isEmpty);
+      },
+    );
+
+    test(
+      'a journey-read failure on one trashed row does not lose the others',
+      () async {
+        final storage = StorageService();
+        await storage.addJourney(_sharedJourney('trip-a'));
+        await storage.addJourney(_sharedJourney('trip-b'));
+
+        final provider = TransactionProvider();
+        await provider.loadTransactionsForMonth(2026, 3);
+        provider.setLocalParticipant('trip-a', 'me');
+        provider.setLocalParticipant('trip-b', 'me');
+        for (final journeyId in ['trip-a', 'trip-b']) {
+          await provider.addTransaction(
+            _expense(
+              100,
+              ExpenseCategory.food,
+              date: DateTime(2026, 3, 4),
+              description: 'Trip $journeyId',
+              journeyId: journeyId,
+              paidByParticipantId: 'me',
+            ),
+          );
+        }
+        final ids = provider.transactions.map((t) => t.id).toList();
+        for (final id in ids) {
+          expect(await provider.moveToTrash(id), isTrue);
+        }
+        await settleProvider(provider);
+
+        // Only trip-b's record is unreadable. The good row must still be
+        // deleted and tombstoned, the bad one's tombstone failure must stay
+        // contained, and the reported count must not shrink.
+        await Hive.box<Map>(StorageService.journeysBox)
+            .put('trip-b', {'id': 42});
+
+        expect(await provider.emptyTrash(), 2);
+        await settleProvider(provider);
+
+        expect(await provider.loadTrashedTransactions(), isEmpty);
+        expect(await StorageService().getAllTransactions(), isEmpty);
+        expect(
+          (await storage.getJourney('trip-a'))!.removedIds,
+          contains(ids.first),
+        );
+      },
+    );
+
+    test(
+      'a failed storage delete is not success and writes no tombstone',
+      () async {
+        // The StorageService seam has no injectable failure, so use the one a
+        // real user can hit: Hive refuses operations on a closed box.
+        final storage = StorageService.practice();
+        await storage.clearPractice();
+        final provider = TransactionProvider(storage: storage);
+        await provider.loadTransactionsForMonth(2026, 3);
+        await storage.addJourney(_sharedJourney('trip-p'));
+        provider.setLocalParticipant('trip-p', 'me');
+        await provider.addTransaction(
+          _expense(
+            100,
+            ExpenseCategory.food,
+            date: DateTime(2026, 3, 4),
+            description: 'Trip snack',
+            journeyId: 'trip-p',
+            paidByParticipantId: 'me',
+          ),
+        );
+        final id = provider.transactions.single.id;
+
+        final box = Hive.box<Map>(
+          '${StorageService.practicePrefix}${StorageService.transactionsBox}',
+        );
+        await box.close();
+
+        expect(await provider.deleteTransaction(id), isFalse);
+        // Still on disk, and the journey must not claim it is gone: a
+        // tombstone here would make a later re-shared file refuse a row the
+        // user still has.
+        expect(
+          (await storage.getJourney('trip-p'))!.removedIds,
+          isNot(contains(id)),
+        );
+      },
+    );
+
     test('a trashed TRIP expense still follows the shared-trip rule', () async {
       // The two rules compose rather than interfere: someone else's trip expense
       // counts nowhere, and a trashed one counts nowhere either.
@@ -500,8 +715,9 @@ void main() {
       await pump(tester);
 
       expect(find.text('Trash is empty'), findsOne);
-      // No "Empty trash" button on an empty trash: a control for something that
+      // No "Empty trash" entry on an empty trash: a control for something that
       // cannot happen.
+      expect(find.byKey(const ValueKey('trash-overflow')), findsNothing);
       expect(find.byKey(const ValueKey('trash-empty-all')), findsNothing);
       expect(
         find.descendant(
@@ -520,8 +736,80 @@ void main() {
 
       expect(find.text('Binned'), findsOne);
       expect(find.text('Kept'), findsNothing);
-      expect(find.textContaining('deleted '), findsOne);
-      expect(find.byKey(const ValueKey('trash-empty-all')), findsOne);
+
+      final provider = tester
+          .element(find.text('Binned'))
+          .read<TransactionProvider>();
+      final trashed = (await (tester.runAsync(
+        provider.loadTrashedTransactions,
+      )))!;
+      final target = trashed.single;
+      final targetId = target.id;
+
+      // THE META IS THE DELETION DATE AND NOTHING ELSE. The category was the
+      // second fact that pushed the line into an ellipsis.
+      final deleted = target.deletedAt!;
+      final meta = find.descendant(
+        of: find.byKey(ValueKey('trash-row-$targetId')),
+        matching: find.text('Deleted ${DateFormat.yMMMd().format(deleted)}'),
+      );
+      expect(meta, findsOneWidget);
+      expect(find.textContaining('Food'), findsNothing);
+      // The line is the deletion date alone: no category, and no ellipsis cut
+      // into the stored string. (The test font is a fixed-width em, so the
+      // rendered line is wider than a phone's text face; the defect being
+      // guarded is the SECOND fact on the line, not the glyph width.)
+      final metaText = tester.widget<Text>(meta);
+      expect(metaText.data, 'Deleted ${DateFormat.yMMMd().format(deleted)}');
+      expect(metaText.data, isNot(contains('Travel')));
+      expect(metaText.data, isNot(contains('Food')));
+      expect(metaText.data, isNot(contains('...')));
+
+      // Amount on top, Restore directly under it, both right-aligned.
+      final amount = tester.getRect(
+        find.text(AppFormat.signedMoney(300, isExpense: true)),
+      );
+      final restore = tester.getRect(
+        find.byKey(ValueKey('trash-restore-$targetId')),
+      );
+      expect(amount.bottom, lessThanOrEqualTo(restore.top));
+      expect(restore.right, closeTo(amount.right, 1));
+
+      // The overflow owns the outside edge, after both.
+      final overflow = tester.getRect(
+        find.byKey(ValueKey('trash-forever-$targetId')),
+      );
+      expect(overflow.left, greaterThanOrEqualTo(restore.right));
+      expect(overflow.right, greaterThan(amount.right));
+
+      // Restore lives ON the row (trailing it), not on a second line below.
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('trash-row-$targetId')),
+          matching: find.byKey(ValueKey('trash-restore-$targetId')),
+        ),
+        findsOne,
+      );
+
+      // Both controls keep the owner's 48dp floor.
+      expect(
+        tester.getSize(find.byKey(ValueKey('trash-restore-$targetId'))).height,
+        greaterThanOrEqualTo(48),
+      );
+      expect(
+        tester.getSize(find.byKey(ValueKey('trash-forever-$targetId'))).height,
+        greaterThanOrEqualTo(48),
+      );
+      expect(
+        tester.getSize(find.byKey(ValueKey('trash-forever-$targetId'))).width,
+        greaterThanOrEqualTo(48),
+      );
+
+      // Empty trash moved from a large bottom button into the app-bar overflow.
+      expect(find.byKey(const ValueKey('trash-overflow')), findsOne);
+      await tester.tap(find.byKey(const ValueKey('trash-overflow')));
+      await settleUi(tester);
+      expect(find.text('Empty trash'), findsOne);
     });
 
     testWidgets('restore puts the record back in the ledger', (tester) async {
@@ -561,17 +849,19 @@ void main() {
         provider.loadTrashedTransactions,
       )))!.single.id;
 
-      // The irreversible control is icon-only, so it has to clear the 48 floor
-      // by size rather than by its neighbours. It used to carry
-      // `visualDensity: compact`, which measures 40x40 — under the floor and
-      // under a thumb.
+      // The overflow trigger is icon-only, so it has to clear the 48 floor by
+      // size rather than by its neighbours.
       final forever = tester.getSize(
         find.byKey(ValueKey('trash-forever-$targetId')),
       );
       expect(forever.width, greaterThanOrEqualTo(48.0));
       expect(forever.height, greaterThanOrEqualTo(48.0));
 
+      // Delete forever is one level down, behind the row's overflow.
       await tester.tap(find.byKey(ValueKey('trash-forever-$targetId')));
+      await settleUi(tester);
+      expect(find.text('Delete forever'), findsOne);
+      await tester.tap(find.byKey(ValueKey('trash-delete-forever-$targetId')));
       await settleUi(tester);
 
       // The confirmation is the whole point of the irreversible action.

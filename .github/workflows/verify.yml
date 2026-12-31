@@ -3,13 +3,56 @@ name: Verify
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [master, Carry-V2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  gate:
-    runs-on: ubuntu-latest
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.0
+          cache: true
+
+      - name: Dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Check journey times in Nepal
+        env:
+          TZ: Asia/Kathmandu
+        run: flutter test --no-pub test/arrival_timezone_test.dart
+
+      - name: Format, analyze and run all tests
+        run: bash tool/verify.sh --no-build
+
+  android:
+    timeout-minutes: 35
+    runs-on: ubuntu-24.04
+    steps:
+      # Only on a fresh GitHub VM. Keep the Android SDK and JVM intact.
+      - name: Make room for Flutter and Android native libraries
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h .
+          sudo rm -rf -- /usr/share/dotnet /usr/local/.ghcup /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h .
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: subosito/flutter-action@v2
         with:
@@ -23,8 +66,41 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Dependencies
-        run: flutter pub get
+      - name: Android SDK
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
 
-      - name: Gate
-        run: bash tool/verify.sh
+      - name: Dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Give the hosted build more memory
+        run: |
+          mkdir -p "$HOME/.gradle"
+          printf '%s\n' 'org.gradle.jvmargs=-Xmx2816m -XX:MaxMetaspaceSize=1024m -XX:ReservedCodeCacheSize=256m --enable-native-access=ALL-UNNAMED' >> "$HOME/.gradle/gradle.properties"
+          free -h
+          df -h .
+
+      - name: Compile Android debug APK
+        run: flutter build apk --debug --no-pub
+
+      - name: Check runner resources on failure
+        if: failure()
+        run: |
+          free -h
+          df -h .
+          cat /sys/fs/cgroup/memory.events 2>/dev/null || true
+
+  gate:
+    needs: [checks, android]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require tests and Android build
+        env:
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          ANDROID_RESULT: ${{ needs.android.result }}
+        run: |
+          test "$CHECKS_RESULT" = success
+          test "$ANDROID_RESULT" = success

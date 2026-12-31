@@ -7,7 +7,7 @@ class EmptyState extends StatelessWidget {
     super.key,
     required this.icon,
     required this.title,
-    required this.message,
+    this.message,
     this.actionLabel,
     this.onAction,
     this.actionIcon,
@@ -15,7 +15,10 @@ class EmptyState extends StatelessWidget {
 
   final IconData icon;
   final String title;
-  final String message;
+
+  /// Optional supporting sentence. Kept for the few callers that still need
+  /// one; most screens now state the title and offer the action alone.
+  final String? message;
   final String? actionLabel;
   final VoidCallback? onAction;
 
@@ -58,14 +61,16 @@ class EmptyState extends StatelessWidget {
               ),
               textAlign: TextAlign.center,
             ),
-            const SizedBox(height: AppSpacing.xs),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: textTheme.bodyMedium?.copyWith(
-                color: colorScheme.onSurfaceVariant,
+            if (message != null) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                message!,
+                textAlign: TextAlign.center,
+                style: textTheme.bodyMedium?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
               ),
-            ),
+            ],
             if (actionLabel != null && onAction != null) ...[
               const SizedBox(height: AppSpacing.lg),
               FilledButton.icon(

@@ -25,12 +25,12 @@ class TripOutstandingCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final journeys = context.watch<JourneyProvider>();
-    final currencySymbol = context.select<SettingsProvider, String>(
-      (s) => s.currency.symbol,
+    final currency = context.select<SettingsProvider, Currency>(
+      (s) => s.currency,
     );
 
     return FutureBuilder<List<TripOutstanding>>(
-      future: journeys.outstandingAcrossTrips(),
+      future: journeys.outstandingAcrossTrips(fallback: currency),
       builder: (context, snapshot) {
         final outstanding = snapshot.data ?? const <TripOutstanding>[];
         if (outstanding.isEmpty) return const SizedBox.shrink();
@@ -43,7 +43,7 @@ class TripOutstandingCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (final trip in outstanding) ...[
-                  _TripRow(trip: trip, currencySymbol: currencySymbol),
+                  _TripRow(trip: trip, currencySymbol: trip.currency.symbol),
                   if (trip != outstanding.last)
                     const SizedBox(height: AppSpacing.sm),
                 ],
@@ -75,10 +75,15 @@ class _TripRow extends StatelessWidget {
       < 0 => ('you owe $net', scheme.error),
       _ => ('$net still to settle', scheme.onSurfaceVariant),
     };
+    final payerNote = trip.missingPayerCount == 0
+        ? ''
+        : ' · ${trip.missingPayerCount} '
+              '${trip.missingPayerCount == 1 ? 'expense needs' : 'expenses need'} '
+              'a payer';
 
     return InkWell(
-      key: ValueKey('outstanding-${trip.journey.id}'),
-      borderRadius: AppRadii.smallRadius,
+      key: ValueKey('outstanding-${trip.journey.id}-${trip.currency.code}'),
+      borderRadius: AppRadii.controlRadius,
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => TripSummaryScreen(journeyId: trip.journey.id),
@@ -103,8 +108,9 @@ class _TripRow extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    '$status · ${trip.remainingCount} '
-                    '${trip.remainingCount == 1 ? 'payment' : 'payments'} left',
+                    '$status, ${trip.remainingCount} '
+                    '${trip.remainingCount == 1 ? 'payment' : 'payments'} left'
+                    '$payerNote',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(color: color),

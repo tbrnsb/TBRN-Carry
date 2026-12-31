@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Money at 2x1: what is left this month, and nothing else. The provider paints
+  every colour from the snapshot; this file only states structure and sizes.
+  At 1.6x the label gives way so the figure can keep the whole card.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_clip_r22"
+    android:clipToOutline="true">
+
+    <FrameLayout
+        android:id="@+id/widget_money_surface"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- The theme's 1dp ring: the provider tints it with the snapshot's line. -->
+    <ImageView
+        android:id="@+id/widget_money_border"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_ring_r22" />
+
+    <LinearLayout
+        android:id="@+id/widget_money_content"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="12dp">
+
+        <TextView
+            android:id="@+id/widget_money_label"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Left this month"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/widget_money_amount"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:autoSizeMaxTextSize="26sp"
+            android:autoSizeMinTextSize="14sp"
+            android:autoSizeStepGranularity="1sp"
+            android:autoSizeTextType="uniform"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Rs. 0"
+            android:textSize="26sp" />
+    </LinearLayout>
+</FrameLayout>

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import 'package:daily_companion/screens/settings_screen.dart';
+import 'package:daily_companion/tutorial/tutorial_controller.dart';
+import 'package:daily_companion/tutorial/tutorial_target.dart';
 
 /// The gear that opens Settings.
 ///
@@ -42,11 +44,19 @@ class AppGearButton extends StatelessWidget {
     // effect -- push Settings on top of Settings -- and offered it.
     if (AppGearButton.isSettingsOpen(context)) return const SizedBox.shrink();
 
-    return IconButton(
-      key: buttonKey,
-      tooltip: 'Settings',
-      icon: const Icon(Icons.settings_rounded),
-      onPressed: () => open(context),
+    // The tour's closing step says settings holds your own categories, so the
+    // gear is a real target rather than a name looked up and never found.
+    return TutorialTarget(
+      name: 'settings.open',
+      child: IconButton(
+        key: buttonKey,
+        tooltip: 'Settings',
+        icon: const Icon(Icons.settings_rounded),
+        onPressed: () {
+          TutorialController.maybeOf(context)?.signal('settings.open');
+          open(context);
+        },
+      ),
     );
   }
 

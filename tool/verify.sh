@@ -18,14 +18,16 @@
 #   1  red — do NOT merge
 #
 # Env:
-#   TEST_TIMEOUT   seconds allowed for the suite (default 300)
+#   TEST_CONCURRENCY  parallel test files (default 2, use 1 on low-memory hosts)
+#   TEST_TIMEOUT   seconds allowed for the suite (default 1800)
 #   BUILD_TIMEOUT  seconds allowed for the APK build (default 900)
 
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 1
 
-TEST_TIMEOUT="${TEST_TIMEOUT:-300}"
+TEST_CONCURRENCY="${TEST_CONCURRENCY:-2}"
+TEST_TIMEOUT="${TEST_TIMEOUT:-1800}"
 BUILD_TIMEOUT="${BUILD_TIMEOUT:-900}"
 
 # Flutter's test compiler writes a temp dir per test file, and the whole batch
@@ -35,7 +37,7 @@ BUILD_TIMEOUT="${BUILD_TIMEOUT:-900}"
 # files and simply never finished. It looked exactly like a code hang — the run
 # would sit there past any sensible timeout — and cost a long hunt through the
 # chart code for a bug that was not there. With TMPDIR on real disk the same
-# suite finishes in well under a minute.
+# suite finishes in about six minutes on this machine; a cold CI runner can be slower.
 #
 # So: give the toolchain a temp dir with room, and never let it default to a
 # small shared tmpfs.
@@ -43,41 +45,8 @@ export TMPDIR="${FLUTTER_TMPDIR:-$PWD/.verify-tmp}"
 mkdir -p "$TMPDIR"
 
 # ---------------------------------------------------------------------------
-# Reap orphaned testers, on the way in AND on the way out.
-#
-# This is the actual cause of the /tmp problem, and it is worth writing down
-# because it presented as a code bug twice.
-#
-# When a run here is KILLED BY ITS OWN TIMEOUT, `timeout` kills the `flutter`
-# wrapper and leaves `flutter_tester` — the per-file test binary — running. That
-# orphan does not exit on its own. It keeps writing 14MB `.so` scratch files
-# into /tmp forever, hundreds of them, and `flutter_tester` does not honour
-# TMPDIR for them, so redirecting TMPDIR does not save you.
-#
-# Symptom: /tmp (a 3.6G tmpfs) creeps to 80% full, and then EVERY flutter
-# command fails with "Disk quota exceeded" while writing its listener file. That
-# reads as a build break and is not one. Deleting the files does not help
-# because the orphan recreates them within seconds.
-#
-# Measured here: one orphan held 1.2GB open, and killing it took /tmp from
-# 2.9G-used to 152M-used.
-cleanup_testers() {
-  pkill -9 -f 'flutter_tester .*daily_companion' 2>/dev/null
-  return 0
-}
-sweep_tmp() {
-  # Only this machine's 14MB flutter scratch files, and only when it is a
-  # genuine emergency, so this never deletes anything of the user's.
-  if [ "$(df -P /tmp | awk 'NR==2 {print $5}' | tr -d '%')" -ge 70 ]; then
-    rm -f /tmp/.9adb*.so 2>/dev/null
-    rm -rf /tmp/flutter_tools.* 2>/dev/null
-  fi
-  return 0
-}
-trap 'cleanup_testers' EXIT
-cleanup_testers
-sweep_tmp
-
+# Bound each test process group. Never kill other Flutter sessions or
+# remove files from the shared system temp directory.
 SKIP_BUILD=0
 [ "${1:-}" = "--no-build" ] && SKIP_BUILD=1
 
@@ -118,8 +87,7 @@ check_tmp_headroom() {
   if [ -n "${available:-}" ] && [ "$available" -lt 512 ]; then
     printf '  /tmp has %s MB free — the build is likely to fail with "Disk quota exceeded"\n' \
       "$available"
-    red "    this is a full disk, not a broken build. Free it and re-run:"
-    red "      rm -f /tmp/.9adb*.so; rm -rf /tmp/flutter_tools.*"
+    red "    this is a full disk, not a broken build. Free it and re-run."
   fi
 }
 
@@ -150,9 +118,19 @@ fi
 step "3/4  test suite  (limit ${TEST_TIMEOUT}s)"
 # The limit is the whole point. Without it a hang is indistinguishable from a
 # slow run; with it, exit 124 is a red gate rather than an afternoon lost.
-timeout "${TEST_TIMEOUT}" flutter test --reporter=failures-only \
-  > "$LOG_DIR/test.log" 2>&1
+# Global-state tests (the tutorial practice flag and the home-widget writer)
+# must not overlap another test file: one file can suppress the other's write.
+# They carry `@Tags(['serial'])` and run alone after the parallel batch.
+timeout --kill-after=15s "${TEST_TIMEOUT}" flutter test --concurrency="$TEST_CONCURRENCY" --exclude-tags serial \
+  --reporter=failures-only > "$LOG_DIR/test.log" 2>&1
 TEST_EXIT=$?
+for f in test/home_widget_service_test.dart test/tutorial_isolation_test.dart; do
+  name=$(basename "$f" .dart)
+  timeout --kill-after=15s "${TEST_TIMEOUT}" flutter test --concurrency=1 "$f" \
+    --reporter=failures-only > "$LOG_DIR/$name.log" 2>&1
+  file_exit=$?
+  [ "$file_exit" -ne 0 ] && TEST_EXIT=$file_exit
+done
 
 if [ "$TEST_EXIT" -eq 0 ]; then
   green "  all tests passed"
@@ -166,7 +144,9 @@ elif [ "$TEST_EXIT" -eq 124 ]; then
   red   "  exit=124 identifies the hanging file."
 else
   fail "tests failed (exit ${TEST_EXIT})"
-  grep -E 'Expected:|Actual:|Which:|\[E\]' "$LOG_DIR/test.log" | head -20
+  grep -E 'Expected:|Actual:|Which:|\[E\]' \
+    "$LOG_DIR/test.log" "$LOG_DIR/home_widget_service_test.log" \
+    "$LOG_DIR/tutorial_isolation_test.log" | head -20
 fi
 
 # ---------------------------------------------------------------------------
@@ -178,8 +158,7 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     green "  build succeeded"
   elif grep -q 'Disk quota exceeded' "$LOG_DIR/build.log"; then
     fail "the build failed because /tmp is full, not because of the code"
-    red   "  Gradle's asset compressor ignores TMPDIR. Free /tmp and re-run:"
-    red   "    rm -f /tmp/.9adb*.so; rm -rf /tmp/flutter_tools.*"
+    red   "  Gradle's asset compressor ignores TMPDIR. Free /tmp and re-run."
   else
     fail "flutter build apk --debug failed or timed out"
     tail -20 "$LOG_DIR/build.log"

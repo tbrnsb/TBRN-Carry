@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "name": "Apex",
+  "light": {
+    "primary": "#B02A18",
+    "background": "#F5F1E7",
+    "surface": "#FFFCF5",
+    "text": "#20252C",
+    "accent": "#86500B",
+    "data": "#174F80",
+    "success": "#086747",
+    "error": "#B11F48",
+    "island": "#FFE1C4",
+    "receipt": "#FFF6E5"
+  },
+  "dark": {
+    "primary": "#FF9375",
+    "background": "#101822",
+    "surface": "#1A2636",
+    "text": "#FFF5DF",
+    "accent": "#FFD265",
+    "data": "#96D7FC",
+    "success": "#81E7B7",
+    "error": "#FFA1B0",
+    "island": "#423029",
+    "receipt": "#342C29"
+  }
+}

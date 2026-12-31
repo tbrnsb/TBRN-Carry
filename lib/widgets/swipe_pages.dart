@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
+import 'package:daily_companion/services/app_haptics.dart';
 import 'package:daily_companion/theme/app_theme.dart';
 
 import 'page_indicator.dart';
@@ -56,6 +56,18 @@ class SwipePages extends StatefulWidget {
 class _SwipePagesState extends State<SwipePages> {
   int _index = 0;
 
+  /// The current index, guaranteed to name a page that exists.
+  ///
+  /// [pages] is not stable across rebuilds: the transactions screen drops a
+  /// page when the type filter excludes its type, so an index that was in
+  /// range a moment ago can point one past the end. Reading through this
+  /// getter instead of [_index] makes the crash (a real `RangeError` reported
+  /// from a user's device) structurally impossible rather than merely unlikely.
+  int get _safeIndex {
+    if (widget.pages.isEmpty) return 0;
+    return _index.clamp(0, widget.pages.length - 1);
+  }
+
   /// How far a drag has to travel in TOTAL before it counts as a page change.
   ///
   /// Accumulated across the whole gesture, not measured per event. A drag
@@ -75,14 +87,28 @@ class _SwipePagesState extends State<SwipePages> {
 
   void _goTo(int i) {
     if (i == _index || i < 0 || i >= widget.pages.length) return;
-    HapticFeedback.selectionClick();
+    AppHaptics.select();
     setState(() => _index = i);
+  }
+
+  /// Pulls an out-of-range index back into the page list after a rebuild.
+  ///
+  /// The index is state; the page list is not. When a filter shrinks the list,
+  /// page 2 of 2 has to become page 1 of 1 — the pager does not get to keep
+  /// pointing at a page that is gone.
+  @override
+  void didUpdateWidget(covariant SwipePages oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_index >= widget.pages.length) {
+      _index = widget.pages.isEmpty ? 0 : widget.pages.length - 1;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     if (widget.pages.isEmpty) return const SizedBox.shrink();
     final count = widget.pages.length;
+    final safeIndex = _safeIndex;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -92,10 +118,10 @@ class _SwipePagesState extends State<SwipePages> {
         // of categories. `clipBehavior` is hard-edge on purpose: a page taller
         // than the box it is animating out of would otherwise paint over the
         // page replacing it.
-        AnimatedSize(
+        AppMotion.resize(
+          context,
           duration: AppMotion.medium,
           curve: Curves.easeOutCubic,
-          alignment: Alignment.topCenter,
           child: GestureDetector(
             // The swipe area is the PAGE, not the whole widget. The dot row
             // below is its own control and drags on it belong to it.
@@ -119,23 +145,28 @@ class _SwipePagesState extends State<SwipePages> {
                   : _dragDistance;
               _dragDistance = 0;
               if (travelled.abs() < _dragThreshold) return;
-              _goTo(travelled < 0 ? _index + 1 : _index - 1);
+              _goTo(travelled < 0 ? safeIndex + 1 : safeIndex - 1);
             },
             child: KeyedSubtree(
-              key: ValueKey('swipe-page-$_index'),
-              child: widget.pages[_index],
+              key: ValueKey('swipe-page-$safeIndex'),
+              child: widget.pages[safeIndex],
             ),
           ),
         ),
         const SizedBox(height: AppSpacing.xs),
-        PageIndicatorRow(
-          keyPrefix: 'swipe',
-          count: count,
-          index: _index,
-          labels: widget.labels,
-          countOnTheLeft: widget.countOnTheLeft,
-          onSelect: _goTo,
-        ),
+        // ONE page needs no pager furniture: a dot row with a single dot and a
+        // count that always reads "1 of 1" is decoration around a fact the
+        // screen already states. The gesture area stays — the page can still
+        // be dragged, it just has nowhere to go.
+        if (count > 1)
+          PageIndicatorRow(
+            keyPrefix: 'swipe',
+            count: count,
+            index: safeIndex,
+            labels: widget.labels,
+            countOnTheLeft: widget.countOnTheLeft,
+            onSelect: _goTo,
+          ),
       ],
     );
   }

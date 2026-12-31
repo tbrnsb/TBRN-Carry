@@ -21,7 +21,8 @@ assignees: ''
 - Android version:
 - Phone or emulator:
 - App version:
+- Calendar, currency and theme
+- Display size or text scale, if relevant
+- Previous build number if this started after updating
 
-## Anything else
-
-A screenshot or a log helps if the problem is visual.
+Attach a screenshot with sample data if you can. Hide names, amounts, addresses and routes. Never attach a backup or signing file.

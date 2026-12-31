@@ -6,15 +6,31 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Release signing. `android/key.properties` is gitignored and points at a
-// keystore kept outside the repo, so the signing key is never part of a clone.
-// When the file is absent the release build falls back to debug signing, which
-// keeps `flutter run --release` and CI working for anyone who forks this.
+// Release credentials live outside version control. Debug builds use the SDK's
+// debug key and remain available without release credentials.
+val keystorePropertiesFile = rootProject.file(
+    providers.gradleProperty("tbrnSigningProperties").getOrElse("key.properties")
+)
 val keystoreProperties = Properties()
-val keystorePropertiesFile = rootProject.file("key.properties")
-val hasReleaseKeystore = keystorePropertiesFile.exists()
-if (hasReleaseKeystore) {
-    keystoreProperties.load(keystorePropertiesFile.inputStream())
+if (keystorePropertiesFile.isFile) {
+    keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
+}
+val requiredSigningProperties = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+val missingSigningProperties = requiredSigningProperties.filter { keystoreProperties.getProperty(it).isNullOrBlank() }
+val releaseStoreFile = keystoreProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let { file(it) }
+val releaseSigningError = when {
+    !keystorePropertiesFile.isFile -> "Create android/key.properties or set -PtbrnSigningProperties to a signing properties file."
+    missingSigningProperties.isNotEmpty() -> "Set ${missingSigningProperties.joinToString()} in the release signing properties."
+    releaseStoreFile?.isFile != true -> "Set storeFile to an existing release keystore."
+    else -> null
+}
+val checkReleaseSigning by tasks.registering {
+    doLast {
+        releaseSigningError?.let { throw GradleException("Release signing is required. $it") }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(checkReleaseSigning)
 }
 
 android {
@@ -38,18 +54,16 @@ android {
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
+        // gradle.properties keeps this code for both universal and split APKs.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
-        if (hasReleaseKeystore) {
+        if (releaseSigningError == null) {
             create("release") {
-                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storeFile = releaseStoreFile
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
@@ -59,14 +73,32 @@ android {
 
     buildTypes {
         release {
-            if (hasReleaseKeystore) {
-                signingConfig = signingConfigs.getByName("release")
-            } else {
-                // No key.properties here, so this is someone's fork or a CI
-                // runner. Debug signing keeps the build working.
-                signingConfig = signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.findByName("release")
+            proguardFiles("proguard-rules.pro")
         }
+    }
+
+    // Deflate the native code inside downloadable APKs. This keeps the
+    // offline map and receipt recognizer together in a single download.
+    // Android extracts the libraries during installation.
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
+}
+
+// Build all phone variants in a single pass on memory-constrained machines.
+// Leave Flutter's default outputs alone for existing release and CI scripts.
+if (providers.gradleProperty("companionUniversal").orNull == "true") {
+    androidComponents.finalizeDsl { config ->
+        check(config.splits.abi.isEnable) { "Use --split-per-abi with companionUniversal." }
+        val platforms = providers.gradleProperty("target-platform").orNull?.split(",")
+        check(platforms == null || platforms.containsAll(listOf("android-arm", "android-arm64", "android-x64"))) {
+            "Include android-arm,android-arm64,android-x64 for a universal release."
+        }
+        // Several plugins still ship x86 libraries. Flutter has no x86
+        // release engine, so advertising that ABI would allow a broken install.
+        config.packaging.jniLibs.excludes.add("**/x86/*.so")
+        config.splits.abi.isUniversalApk = true
     }
 }
 
@@ -81,6 +113,13 @@ flutter {
 }
 
 dependencies {
+    // The same location runtime already used by geolocator.
+    implementation("com.google.android.gms:play-services-location:21.2.0")
+    // Bundle the Latin receipt model so scanning works offline on first use.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     // Backport of the java.time APIs flutter_local_notifications needs.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

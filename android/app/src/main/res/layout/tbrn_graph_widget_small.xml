@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Graph widget at 4x2. The card includes one page directly instead of
+  binding four page RemoteViews through a collection view: the launcher rejects
+  this card's per-item click responses and rendered the pages stacked. The
+  remembered page is selected by the provider and bound into this single page.
+  The page carries its heading, chart PNG and page dots. No literal colours
+  live here; the provider paints the surface from the snapshot.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_clip_r22"
+    android:clipToOutline="true">
+
+    <FrameLayout
+        android:id="@+id/widget_graph_surface"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <include layout="@layout/tbrn_graph_page_small" />
+
+    <!-- The theme's 1dp ring: the provider tints it with the snapshot's line. -->
+    <ImageView
+        android:id="@+id/widget_graph_border"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_ring_r22" />
+
+</FrameLayout>

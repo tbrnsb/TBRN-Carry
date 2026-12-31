@@ -1,0 +1,3 @@
+# The verification script runs storage-sensitive suites in their own processes.
+tags:
+  serial: {}

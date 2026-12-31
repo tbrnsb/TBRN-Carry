@@ -122,11 +122,11 @@ void main() {
         ).id,
       );
 
-      const byOther = TransactionSearchQuery(categories: {'other'});
+      const byOther = TransactionSearchQuery(categories: {'expense:other'});
       expect(byOther.matches(coffee), isFalse);
 
       final byName = TransactionSearchQuery(
-        categories: {coffee.categoryMeta.id},
+        categories: {'expense:${coffee.categoryMeta.id}'},
       );
       expect(byName.matches(coffee), isTrue);
     });
@@ -140,7 +140,7 @@ void main() {
           text: 'tea',
           minAmount: 10,
           maxAmount: 20,
-          categories: {'food'},
+          categories: {'expense:food'},
         );
         expect(query.activeCriteria, 3);
       },
@@ -158,10 +158,115 @@ void main() {
     });
 
     test('value equality holds so the provider can skip a notify', () {
-      const a = TransactionSearchQuery(text: 'x', categories: {'food'});
-      const b = TransactionSearchQuery(text: 'x', categories: {'food'});
+      const a = TransactionSearchQuery(text: 'x', categories: {'expense:food'});
+      const b = TransactionSearchQuery(text: 'x', categories: {'expense:food'});
       expect(a, b);
       expect(a.hashCode, b.hashCode);
+    });
+  });
+
+  group('the filter offers every category the user has', () {
+    tearDown(() => CategoryRegistry.setCustomCategories(const []));
+
+    test('built-ins from both sides and custom categories are listed', () {
+      CategoryRegistry.setCustomCategories(const [
+        CustomCategory(name: 'Vinyl'),
+        CustomCategory(name: 'Side Gig', kind: CategoryKind.income),
+      ]);
+
+      final options = searchCategoryOptions();
+      final ids = options.map((o) => o.id).toSet();
+
+      // Both halves of the ledger, not only the nine expenses the sheet used
+      // to list.
+      expect(ids, contains('expense:food'));
+      expect(ids, contains('income:salary'));
+      expect(ids, contains('expense:other'));
+      expect(ids, contains('income:other'));
+
+      // The user's own categories, each on its own side.
+      expect(ids, contains('expense:custom:vinyl'));
+      expect(ids, contains('income:custom:side gig'));
+
+      // Identity is unique, so two chips cannot share a selection.
+      expect(ids, hasLength(options.length));
+      expect(options.length, greaterThan(12));
+    });
+
+    test('the two Others are separate options, not one shared id', () {
+      final options = searchCategoryOptions();
+      final expenseOther = options.firstWhere((o) => o.id == 'expense:other');
+      final incomeOther = options.firstWhere((o) => o.id == 'income:other');
+
+      expect(expenseOther.label, 'Other');
+      expect(incomeOther.label, 'Other Income');
+
+      final expense = Expense(
+        amount: 10,
+        category: ExpenseCategory.other,
+        description: 'A spend',
+        date: DateTime.now(),
+      );
+      final income = Income(
+        amount: 10,
+        category: 'other',
+        description: 'An arrival',
+        date: DateTime.now(),
+      );
+
+      const byExpenseOther = TransactionSearchQuery(
+        categories: {'expense:other'},
+      );
+      const byIncomeOther = TransactionSearchQuery(
+        categories: {'income:other'},
+      );
+      expect(byExpenseOther.matches(expense), isTrue);
+      expect(byExpenseOther.matches(income), isFalse);
+      expect(byIncomeOther.matches(income), isTrue);
+      expect(byIncomeOther.matches(expense), isFalse);
+    });
+
+    test('a custom income category is selectable by its stable id', () {
+      CategoryRegistry.setCustomCategories(const [
+        CustomCategory(name: 'Side Gig', kind: CategoryKind.income),
+      ]);
+      final gig = Income(
+        amount: 700,
+        category: 'custom:side gig',
+        description: 'A gig',
+        date: DateTime.now(),
+      );
+
+      final query = TransactionSearchQuery(
+        categories: {categoryFilterKeyOf(gig)},
+      );
+      expect(query.matches(gig), isTrue);
+      expect(query.matches(_expense(10, ExpenseCategory.food)), isFalse);
+    });
+
+    test('a label used on both sides is qualified with its side', () {
+      // A custom expense named after a built-in income category is allowed, and
+      // the two chips would otherwise read the same while filtering different
+      // halves of the ledger.
+      CategoryRegistry.setCustomCategories(const [
+        CustomCategory(name: 'Salary'),
+        // A collision WITHIN one side as well: the custom bucket and the
+        // built-in are both expenses, so the side alone would not tell them
+        // apart.
+        CustomCategory(name: 'Other'),
+      ]);
+
+      final options = searchCategoryOptions();
+      String labelOf(String id) => options.firstWhere((o) => o.id == id).label;
+
+      expect(labelOf('expense:custom:salary'), 'Salary, Expense');
+      expect(labelOf('income:salary'), 'Salary, Income');
+      expect(labelOf('expense:other'), 'Other, Expense, other');
+      expect(labelOf('expense:custom:other'), 'Other, Expense, custom:other');
+
+      // Every label on screen is unique, so a chip can only mean one category.
+      final labels = options.map((o) => o.label).toList();
+      expect(labels.toSet(), hasLength(labels.length));
     });
   });
 
@@ -220,6 +325,20 @@ void main() {
       // The train is on the 8th and the view is pinned to the 3rd. Search reads
       // the month, so it still finds it.
       expect(provider.searchResults, hasLength(1));
+    });
+
+    test('the query carries the result order', () async {
+      final provider = await loaded();
+
+      List<String> names(TransactionSort sort) => provider
+          .searchResultsFor(TransactionSearchQuery(sort: sort))
+          .map((t) => t.description)
+          .toList();
+
+      expect(names(TransactionSort.newest), ['Train', 'Lunch']);
+      expect(names(TransactionSort.oldest), ['Lunch', 'Train']);
+      expect(names(TransactionSort.biggest), ['Train', 'Lunch']);
+      expect(names(TransactionSort.smallest), ['Lunch', 'Train']);
     });
   });
 }

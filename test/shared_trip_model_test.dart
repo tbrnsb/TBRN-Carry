@@ -520,7 +520,7 @@ void main() {
       );
 
       expect(result.isValid, isFalse);
-      expect(result.message, contains('not a TBRN Companion trip'));
+      expect(result.message, contains('not a TBRN Carry trip'));
     });
 
     test('a snapshot with no journey is refused', () {
@@ -733,7 +733,13 @@ void main() {
     test('an empty title still produces a usable name', () {
       final blank = Journey(destination: '', origin: '');
 
-      expect(TripSnapshotExport.fileNameFor(blank), 'tbrn-trip-trip.json');
+      // J1/J2: a blank legacy trip seeds its endpoint stops with the fallback
+      // names, so the derived destination is "Destination" rather than "" —
+      // the file is still well-named and safe, which is what this test guards.
+      expect(
+        TripSnapshotExport.fileNameFor(blank),
+        'tbrn-trip-destination.json',
+      );
     });
   });
 

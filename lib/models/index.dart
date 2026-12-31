@@ -1,5 +1,8 @@
 export 'checklist.dart';
+export 'currency.dart';
 export 'journey.dart';
+export 'journey_track.dart';
+export 'local_photo.dart';
 export 'trip_participant.dart';
 export 'trip_settlement.dart';
 export 'location.dart';
@@ -12,3 +15,4 @@ export 'expense_category_meta.dart';
 export 'shared_trip_visibility.dart';
 export 'transaction_search.dart';
 export 'budget.dart';
+export 'savings_goal.dart';

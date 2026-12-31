@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!--
       Location permissions.
 
@@ -12,25 +13,29 @@
       a user action ("Use current location", the locate button), never at
       startup.
 
-      BACKGROUND IS DECLARED, NOT REQUESTED, and that is deliberate. The
-      saved-place arrival check runs only while the app is open and has a fix:
-      `LocationProvider._checkArrivals` says so in as many words, and the place
-      screen repeats it ("Within 1.0 km, while the app is running"). This build
-      does NOT do background geofencing — nothing asks for "Allow all the time",
-      there is no background location request flow, and no foreground service
-      would keep a check alive after the app is closed. Firing on arrival with
-      the app killed is a much larger thing to put in someone's pocket without
-      asking, which is exactly why it was left out.
-
-      The declaration itself is kept rather than removed, because deleting a
-      manifest permission is a behaviour change beyond what this comment fixes.
-      As long as nothing requests it, it grants nothing and blocks nothing.
+      Optional commute detection and home arrival alerts register only
+      selected saved places after the user explicitly enables the feature.
     -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!--
+      Journey path recording runs a foreground location service while a trip is
+      active. Android 14 requires both permissions and the service type is
+      declared on the journey recorder.
+    -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+
+    <!-- Daily reminders are scheduled notifications; this lets the plugin
+         restore them after a reboot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Android 16 Live Updates: opt the ongoing journey card into the
+         status-bar chip. Ignored on older releases. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <!--
       "Remind me" schedules with AlarmManager.setAlarmClock so a 10:00
@@ -56,10 +61,21 @@
       backup is off.
     -->
     <application
-        android:label="TBRN Companion"
+        android:label="TBRN Carry"
         android:name="${applicationName}"
         android:allowBackup="false"
-        android:icon="@mipmap/ic_launcher">
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher_gruvbox">
+        <service
+            android:name=".BackupJob"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+        <service
+            android:name=".JourneyLocationService"
+            android:exported="false"
+            android:foregroundServiceType="location"
+            android:stopWithTask="true" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -77,11 +93,323 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+        </activity>
+        <!--
+          Launcher icon follows the palette and a separate mono/colour choice.
+          MainActivity has NO MAIN/LAUNCHER filter of its own; exactly one of
+          the sixteen aliases is enabled at a time and MainActivity's theme_icon
+          channel enables the chosen one before disabling the rest (see
+          MainActivity.kt). Aliases are declared with their palette's adaptive
+          icon and the app label, so the launcher entry stays "TBRN Carry".
+          Gruvbox is the default launcher pack: the fresh-install theme is
+          Generic, which ships no artwork, so the icon follows the alias the
+          manifest enables.
+        -->
+        <activity-alias
+            android:name=".SolitudeIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_solitude"
+            android:enabled="false">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name=".CatppuccinIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_catppuccin"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".GruvboxIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_gruvbox"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".DotIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_dot"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <!--
+          The mono (flat silhouette) variants. Same target, label and filter as
+          the colour aliases; MainActivity enables exactly one of all sixteen.
+        -->
+        <activity-alias
+            android:name=".SolitudeMonoIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_solitude_mono"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".CatppuccinMonoIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_catppuccin_mono"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".GruvboxMonoIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_gruvbox_mono"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".DotMonoIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_dot_mono"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".NordIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_nord"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".TokyoNightIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_tokyonight"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".EverforestIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_everforest"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".RosePineIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_rosepine"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".NordMonoIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_nord_mono"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".TokyoNightMonoIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_tokyonight_mono"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".EverforestMonoIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_everforest_mono"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".RosePineMonoIcon"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="TBRN Carry"
+            android:icon="@mipmap/ic_launcher_rosepine_mono"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <receiver android:name=".CommuteVisitReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <!--
+          Home-screen widgets. The providers extend home_widget's
+          HomeWidgetProvider, which reads the snapshot the Dart service wrote.
+          Exported because the launcher is a separate process and has to be able
+          to send APPWIDGET_UPDATE.
+        -->
+        <receiver
+            android:name="com.tbrnsb.daily_companion.TbrnMoneyWidgetProvider"
+            android:label="Transactions"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/tbrn_money_widget_info" />
+        </receiver>
+        <receiver
+            android:name="com.tbrnsb.daily_companion.TbrnBudgetWidgetProvider"
+            android:label="Budget"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/tbrn_budget_widget_info" />
+        </receiver>
+        <receiver
+            android:name="com.tbrnsb.daily_companion.TbrnCommuteWidgetProvider"
+            android:label="Commute"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/tbrn_commute_widget_info" />
+        </receiver>
+
+        <receiver
+            android:exported="false"
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
+
+        <receiver
+            android:exported="false"
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name="com.tbrnsb.daily_companion.TbrnNudgeWidgetProvider"
+            android:label="Nudge"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/tbrn_nudge_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name="com.tbrnsb.daily_companion.TbrnJourneyWidgetProvider"
+            android:label="Journey"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/tbrn_journey_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name="com.tbrnsb.daily_companion.TbrnOverviewWidgetProvider"
+            android:label="At a glance"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/tbrn_overview_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name="com.tbrnsb.daily_companion.TbrnGraphWidgetProvider"
+            android:label="Graphs"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/tbrn_graph_widget_info" />
+        </receiver>
+
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

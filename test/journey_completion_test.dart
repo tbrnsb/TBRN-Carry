@@ -80,6 +80,33 @@ void main() {
     expect(reloaded.activeJourney, isNotNull);
   });
 
+  test('marking an arrival never completes the journey', () async {
+    // The screen asks the user at the destination; nothing here may end a trip
+    // on its own. A journey is completed by an explicit call, never as a side
+    // effect of a stop being reached.
+    final journeys = JourneyProvider();
+    addTearDown(journeys.dispose);
+    await journeys.initialize();
+
+    final trip = await journeys.startJourney(
+      origin: 'Kathmandu',
+      destination: 'Pokhara',
+    );
+    final destination = journeys.getJourneyById(trip.id)!.sortedStops.last;
+
+    await journeys.markArrived(trip.id, destination.id);
+
+    final stored = journeys.getJourneyById(trip.id)!;
+    expect(stored.completed, isFalse);
+    expect(stored.endTime, isNull);
+    expect(journeys.activeJourney, isNotNull);
+    expect(
+      stored.sortedStops.last.arrivedAt,
+      isNotNull,
+      reason: 'the arrival itself still landed',
+    );
+  });
+
   test('a real id still completes that journey', () async {
     // The guard must not over-correct: the ordinary path — end the trip you
     // are looking at — has to keep working.

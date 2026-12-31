@@ -3,9 +3,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/services/trip_snapshot.dart';
+import 'package:daily_companion/services/trip_importer.dart';
 import 'package:daily_companion/theme/app_theme.dart';
 import 'package:daily_companion/utils/format.dart';
 
@@ -179,16 +181,23 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
   /// Which participant is the user. Null until they pick, because there is no
   /// safe default: guessing would put a confident wrong number on screen.
   String? _localParticipantId;
+  bool _applying = false;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final currencySymbol = context.select<SettingsProvider, String>(
-      (s) => s.currency.symbol,
+    final currency = context.select<SettingsProvider, Currency>(
+      (settings) => settings.currency,
     );
     final snapshot = widget.snapshot;
     final journey = snapshot.journey;
     final participants = journey.participants;
+    final existing = context.watch<JourneyProvider>().getJourneyById(
+      journey.id,
+    );
+    final expenses = const TripImporter().expensesToAdd(snapshot, existing);
+    final totals = transactionAmountsByCurrency(expenses, currency);
+    final skipped = snapshot.expenses.length - expenses.length;
 
     return Padding(
       padding: EdgeInsets.only(
@@ -206,14 +215,6 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('Check before importing', style: theme.textTheme.titleLarge),
-            const SizedBox(height: AppSpacing.xs),
-            Text(
-              'This is somebody else\'s record of a trip. Nothing has been '
-              'added yet.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
             const SizedBox(height: AppSpacing.md),
 
             AppSurface(
@@ -231,15 +232,22 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
                   _PreviewRow(label: 'People', value: '${participants.length}'),
                   _PreviewRow(
                     label: 'Expenses',
-                    value: '${snapshot.expenses.length}',
+                    value: skipped == 0
+                        ? '${expenses.length} to add'
+                        : '${expenses.length} to add, $skipped skipped',
                   ),
-                  _PreviewRow(
-                    label: 'Total',
-                    value: AppFormat.money(
-                      snapshot.total,
-                      symbol: currencySymbol,
+                  if (totals.isNotEmpty)
+                    _PreviewRow(
+                      label: 'Total to add',
+                      value: totals.entries
+                          .map(
+                            (entry) => AppFormat.money(
+                              entry.value,
+                              symbol: entry.key.symbol,
+                            ),
+                          )
+                          .join(', '),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -247,14 +255,6 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
             if (participants.isNotEmpty) ...[
               const SizedBox(height: AppSpacing.md),
               Text('Which one are you?', style: theme.textTheme.titleSmall),
-              const SizedBox(height: AppSpacing.xxs),
-              Text(
-                'The file records who paid, not who is reading it. Pick '
-                'yourself and the app will tell you what you owe.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
               const SizedBox(height: AppSpacing.xs),
               Wrap(
                 spacing: AppSpacing.xs,
@@ -290,7 +290,7 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
               children: [
                 Expanded(
                   child: OutlinedButton(
-                    onPressed: () => Navigator.pop(context),
+                    onPressed: _applying ? null : () => Navigator.pop(context),
                     child: const Text('Cancel'),
                   ),
                 ),
@@ -298,7 +298,10 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
                 Expanded(
                   child: FilledButton(
                     key: const ValueKey('import-confirm'),
-                    onPressed: _localParticipantId == null
+                    onPressed:
+                        _applying ||
+                            (participants.isNotEmpty &&
+                                _localParticipantId == null)
                         ? null
                         : () => _apply(context),
                     child: const Text('Import'),
@@ -317,15 +320,32 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
     final journeys = context.read<JourneyProvider>();
     final snapshot = widget.snapshot;
 
-    final result = await journeys.importSnapshot(snapshot);
+    final currency = context.read<SettingsProvider>().currency;
+    setState(() => _applying = true);
+    try {
+      final result = await journeys.importSnapshot(
+        snapshot,
+        fallbackCurrency: currency,
+      );
 
-    // Who-am-I is asked for per phone, never read from the file: Raj's copy
-    // saying "Raj" must not turn Sita into Raj.
-    await journeys.setLocalParticipant(result.journeyId, _localParticipantId);
-
-    if (!context.mounted) return;
-    Navigator.pop(context, result.journeyId);
-    messenger.showSnackBar(SnackBar(content: Text(result.describe())));
+      if (_localParticipantId != null) {
+        await journeys.setLocalParticipant(
+          result.journeyId,
+          _localParticipantId,
+        );
+      }
+      if (!context.mounted) return;
+      Navigator.pop(context, result.journeyId);
+      messenger.showSnackBar(SnackBar(content: Text(result.describe())));
+    } catch (_) {
+      if (!context.mounted) return;
+      setState(() => _applying = false);
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Could not complete the trip import. Try again.'),
+        ),
+      );
+    }
   }
 }
 

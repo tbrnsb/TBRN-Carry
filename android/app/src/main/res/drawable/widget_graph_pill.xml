@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The current page's dot: the HTML's 16x6 rounded bar. Tinted at runtime
+     with the snapshot's foreground role, never a literal colour. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@android:color/white" />
+    <corners android:radius="3dp" />
+    <size
+        android:width="16dp"
+        android:height="6dp" />
+</shape>

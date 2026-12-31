@@ -103,6 +103,67 @@ void main() {
 
   List<String> methods() => recorded.map((c) => c.method).toList();
 
+  test('iOS startup leaves the notification prompt for opt-in', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final previous = FlutterLocalNotificationsPlatform.instance;
+    addTearDown(() => FlutterLocalNotificationsPlatform.instance = previous);
+    FlutterLocalNotificationsPlatform.instance =
+        IOSFlutterLocalNotificationsPlugin();
+    await NotificationService.initialize();
+    final settings =
+        recorded.singleWhere((c) => c.method == 'initialize').arguments as Map;
+    expect(settings['requestAlertPermission'], isFalse);
+    expect(settings['requestBadgePermission'], isFalse);
+    expect(settings['requestSoundPermission'], isFalse);
+    expect(methods(), isNot(contains('requestPermissions')));
+  });
+
+  _journeyLiveDurationTests();
+
+  test(
+    'debug notifications have separate IDs and open their sample destination',
+    () async {
+      final ids = <int>{};
+      for (final sample in NotificationService.samples.entries) {
+        expect(await NotificationService.preview(sample.key), isTrue);
+        final payload =
+            recorded.lastWhere((c) => c.method == 'show').arguments as Map;
+        expect(payload['payload'], 'dailycompanion://${sample.value.$3}');
+        expect(payload['title'], startsWith('Test · '));
+        expect(ids.add(payload['id'] as int), isTrue);
+      }
+      expect(await NotificationService.preview('Unknown'), isFalse);
+      expect(
+        NotificationService.samples.keys,
+        containsAll(['Midweek plan', 'Weekend review']),
+      );
+      expect(methods().where((m) => m == 'show'), hasLength(9));
+    },
+  );
+
+  test('daily reminders take the user back to the matching tab', () async {
+    await NotificationService.initialize();
+    for (final (icon, tab) in [
+      (NotificationService.moneyIcon, 'transactions'),
+      (NotificationService.journeyIcon, 'start-journey'),
+    ]) {
+      expect(
+        await NotificationService.scheduleDaily(
+          id: tab,
+          title: 'Sample',
+          body: 'Review',
+          minutesSinceMidnight: 600,
+          icon: icon,
+        ),
+        isTrue,
+      );
+      final args =
+          recorded.lastWhere((call) => call.method == 'zonedSchedule').arguments
+              as Map;
+      expect(args['payload'], 'dailycompanion://$tab');
+    }
+  });
+
   group('the permission helper reports state without prompting', () {
     test('already allowed: says so and never opens the prompt', () async {
       enabled = true;
@@ -326,22 +387,71 @@ void main() {
       );
     });
 
-    test('ids are seeded from the clock, not from zero', () {
+    test('ids fit a signed 32-bit int', () {
+      // The plugin's platform channel hands Java an int. Milliseconds since
+      // the epoch are 13 digits, so the clock must be folded before it is used
+      // as an id.
+      for (var i = 0; i < 500; i++) {
+        final id = NotificationService.nextNotificationId();
+        expect(
+          id,
+          inInclusiveRange(0, 0x7FFFFFFF),
+          reason: 'the plugin rejects an id that does not fit an int',
+        );
+      }
+    });
+
+    test('ids are seeded from the clock, folded into 32 bits', () {
       NotificationService.resetForTesting();
-      final before = DateTime.now().millisecondsSinceEpoch;
+      final before = DateTime.now().millisecondsSinceEpoch % 0x7FFFFFFF;
 
       final id = NotificationService.nextNotificationId();
 
-      final after = DateTime.now().millisecondsSinceEpoch;
+      final after = DateTime.now().millisecondsSinceEpoch % 0x7FFFFFFF;
       expect(
         id,
-        greaterThanOrEqualTo(before),
-        reason: 'an id below the clock would collide with ids already used',
+        anyOf(before, after),
+        reason: 'the first id of a run starts near the present, not at zero',
+      );
+      expect(id, lessThan(0x7FFFFFFF));
+    });
+  });
+}
+
+void _journeyLiveDurationTests() {
+  group('the journey live clock', () {
+    test('under a day is HH:MM', () {
+      expect(
+        NotificationService.formatJourneyElapsed(
+          const Duration(hours: 1, minutes: 10),
+        ),
+        '01:10',
       );
       expect(
-        id,
-        lessThanOrEqualTo(after),
-        reason: 'the first id of a run is the clock, so it starts near now',
+        NotificationService.formatJourneyElapsed(const Duration(minutes: 5)),
+        '00:05',
+      );
+    });
+
+    test('after a day it expands to days, not 292:30', () {
+      expect(
+        NotificationService.formatJourneyElapsed(
+          const Duration(days: 12, hours: 6, minutes: 30),
+        ),
+        '12d 06:30',
+      );
+      expect(
+        NotificationService.formatJourneyElapsed(
+          const Duration(days: 1, hours: 0, minutes: 0),
+        ),
+        '1d 00:00',
+      );
+    });
+
+    test('a negative duration clamps to zero', () {
+      expect(
+        NotificationService.formatJourneyElapsed(const Duration(minutes: -4)),
+        '00:00',
       );
     });
   });

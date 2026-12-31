@@ -1,6 +1,13 @@
 import 'package:flutter/material.dart';
 
-/// Consistent section header used across all tabs, e.g. "All Checklists".
+import 'package:daily_companion/theme/app_theme.dart';
+
+/// Consistent section header used across all tabs, e.g. "Where it went".
+///
+/// A 12px label in the secondary tone: sentence case with no tracking. The
+/// capitals-and-tracking version read as shouting, and a header is structure —
+/// it should be quieter than the row titles under it. The trailing action and
+/// the whole public API are unchanged.
 class SectionHeader extends StatelessWidget {
   const SectionHeader(this.title, {super.key, this.trailing});
 
@@ -11,8 +18,7 @@ class SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = Text(
       title,
-      style: Theme.of(context).textTheme.titleMedium
-          ?.copyWith(fontWeight: FontWeight.w600),
+      style: AppType.label(Theme.of(context).colorScheme),
     );
     if (trailing == null) return text;
     return Row(

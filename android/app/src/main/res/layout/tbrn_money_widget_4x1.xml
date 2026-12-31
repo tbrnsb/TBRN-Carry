@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Money at 4x1: left this month and the days remaining on one line of type, and
+  the ink "+" that opens the expense form. At 1.6x the label line gives way so
+  the figure and the action stay whole.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_clip_r22"
+    android:clipToOutline="true">
+
+    <FrameLayout
+        android:id="@+id/widget_money_surface"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- The theme's 1dp ring: the provider tints it with the snapshot's line. -->
+    <ImageView
+        android:id="@+id/widget_money_border"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_ring_r22" />
+
+    <LinearLayout
+        android:id="@+id/widget_money_content"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="16dp">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_money_label"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Left this month"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/widget_money_amount"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:autoSizeMaxTextSize="27sp"
+                android:autoSizeMinTextSize="14sp"
+                android:autoSizeStepGranularity="1sp"
+                android:autoSizeTextType="uniform"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Rs. 0"
+                android:textSize="27sp" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:id="@+id/widget_money_plus"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="12dp"
+            android:background="@drawable/widget_nudge_button_bg"
+            android:clickable="true"
+            android:clipToOutline="true"
+            android:focusable="true">
+
+            <FrameLayout
+                android:id="@+id/widget_money_plus_fill"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <TextView
+                android:id="@+id/widget_money_plus_label"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:text="+"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+        </FrameLayout>
+    </LinearLayout>
+</FrameLayout>

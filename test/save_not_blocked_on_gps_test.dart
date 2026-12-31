@@ -1,6 +1,11 @@
 import 'dart:io';
 
+import 'package:daily_companion/models/index.dart';
+import 'package:daily_companion/providers/transaction_provider.dart';
+import 'package:daily_companion/services/storage_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'visual_smoke_test.dart' show initTestStorage;
 
 /// Adding a transaction must not wait on the satellite.
 ///
@@ -16,11 +21,8 @@ import 'package:flutter_test/flutter_test.dart';
 /// backfilled afterwards by a second write, and skipped entirely when there is
 /// nothing new to add.
 ///
-/// A source scan rather than a timing test on purpose. A wall-clock assertion
-/// would be flaky, would need a fake Geolocator behind a static, and would pass
-/// on a machine with a warm fix while the real device waited ten seconds. What
-/// actually regressed is the ORDER of two calls in a function, and that is what
-/// is asserted here.
+/// The widget test holds the GPS response open while the sheet closes.
+/// These checks also exercise the write guards against real Hive records.
 void main() {
   const expenseSheet = 'lib/screens/transactions/add_expense_sheet.dart';
   const incomeSheet = 'lib/screens/transactions/income_detail_screen.dart';
@@ -47,38 +49,74 @@ void main() {
       );
     });
 
-    test('the position is backfilled with a second write, not the first', () {
-      final source = File(expenseSheet).readAsStringSync();
-      final firstWrite = source.indexOf('provider.addTransaction(row)');
-      final backfill = source.indexOf(
-        'provider.updateTransaction(',
-        firstWrite,
-      );
+    group('location enrichment', () {
+      setUpAll(initTestStorage);
+      late TransactionProvider ledger;
+      late Expense row;
+      final time = DateTime(2026, 12, 1, 9);
+      Future<bool> attach({String? locationId}) =>
+          ledger.enrichTransactionLocation(
+            row.id,
+            latitude: 27.7,
+            longitude: 85.3,
+            locationCapturedAt: time,
+            locationId: locationId,
+          );
 
-      expect(backfill, greaterThan(0), reason: 'there is a backfill write');
-      expect(
-        backfill,
-        greaterThan(firstWrite),
-        reason: 'the backfill comes after the row exists',
-      );
-    });
+      setUp(() async {
+        await StorageService().clear();
+        ledger = TransactionProvider();
+        await ledger.loadTransactionsForMonth(2026, 12);
+        row = Expense(
+          amount: 50,
+          category: ExpenseCategory.food,
+          description: 'Coffee',
+          date: time,
+        );
+        expect(await ledger.addTransaction(row), isTrue);
+      });
+      tearDown(() => ledger.dispose());
 
-    test('the backfill only happens when there is something new to add', () {
-      final source = File(expenseSheet).readAsStringSync();
-      final backfill = source.indexOf('if (hasNewPosition) {');
-      expect(
-        backfill,
-        greaterThan(0),
-        reason: 'a manual place with no fix costs no second write at all',
+      test('only a confirmed link can amend the same fix', () async {
+        expect(await attach(), isTrue);
+        expect(await attach(), isFalse);
+        expect(await attach(locationId: 'cafe'), isTrue);
+        expect(await attach(locationId: 'another'), isFalse);
+        final saved = StorageService().getTransaction(row.id)!;
+        expect(saved.locationId, 'cafe');
+        expect(saved.locationCapturedAt, time);
+        expect(ledger.transactions.single.locationId, 'cafe');
+      });
+
+      test(
+        'late GPS never replaces a manual place or revives a deleted row',
+        () async {
+          expect(
+            await ledger.updateTransaction(row.copyWith(locationId: 'home')),
+            isTrue,
+          );
+          expect(await attach(), isFalse);
+          expect(StorageService().getTransaction(row.id)!.locationId, 'home');
+          expect(await ledger.deleteTransaction(row.id), isTrue);
+          expect(await attach(), isFalse);
+          expect(StorageService().getTransaction(row.id), isNull);
+          expect(ledger.allLiveTransactions(), isEmpty);
+        },
       );
     });
 
     test('the row carries a position only if one is already known', () {
       final source = File(expenseSheet).readAsStringSync();
-      final row = source.substring(
-        source.indexOf('final row = Expense('),
-        source.indexOf('final written ='),
-      );
+      // Ignore the earlier budget preview and any local variable names.
+      final save = source.indexOf('Future<void> _save()');
+      expect(save, greaterThanOrEqualTo(0));
+      final write = source.indexOf('provider.addTransaction(', save);
+      expect(write, greaterThan(save));
+      final constructor = source.lastIndexOf('= Expense(', write);
+      expect(constructor, greaterThan(save));
+      final row = source.substring(constructor, write);
+      expect(row, contains('longitude: _longitude'));
+      expect(row, isNot(contains('capturePosition(')));
       expect(
         row,
         contains('latitude: _latitude'),

@@ -15,6 +15,7 @@ import 'package:daily_companion/screens/journeys/journey_detail_screen.dart';
 import 'package:daily_companion/screens/transactions/expense_detail_screen.dart';
 import 'package:daily_companion/theme/app_theme.dart';
 import 'package:daily_companion/widgets/transaction_location_block.dart';
+import 'package:daily_companion/widgets/app_switch.dart';
 
 import 'visual_smoke_test.dart' show initTestStorage;
 import 'test_viewports.dart';
@@ -301,9 +302,9 @@ void main() {
       // before this screen existed.
       expect(find.text('3'), findsWidgets);
       expect(find.text('Spent here'), findsOneWidget);
-      // Twice on purpose: once as the headline total and once as the single
-      // category row beneath it. One match would mean the other is missing.
-      expect(find.textContaining('1950'), findsNWidgets(2));
+      // Twice on purpose: once in the stat row and once as the single
+      // category row beneath it. Both are two-decimal money now.
+      expect(find.textContaining('1,950.00'), findsNWidgets(2));
     });
 
     testWidgets('it lists the history, most recent first', (tester) async {
@@ -353,11 +354,11 @@ void main() {
         ),
       ]);
 
-      expect(find.text('Received here'), findsOneWidget);
-      // Three times: the "Received here" stat, the category row in the
+      expect(find.text('Received'), findsOneWidget);
+      // Three times: the "Received" stat, the category row in the
       // breakdown, and the transaction itself in the history. All three are the
       // same fact shown at three levels of detail.
-      expect(find.textContaining('5000'), findsNWidgets(3));
+      expect(find.textContaining('5,000.00'), findsNWidgets(3));
     });
 
     testWidgets('a place with nothing on it says so and explains the radius', (
@@ -390,13 +391,13 @@ void main() {
 
       final p = await pumpPlace(tester, place(), const []);
 
-      Switch theSwitch() =>
-          tester.widget<Switch>(find.byType(Switch, skipOffstage: false));
+      AppSwitch theSwitch() =>
+          tester.widget<AppSwitch>(find.byType(AppSwitch, skipOffstage: false));
 
       // On by default: a place saved to be reminded about should be.
       expect(theSwitch().value, isTrue);
       expect(find.text('Notify when I arrive'), findsOneWidget);
-      expect(find.textContaining('while the app is running'), findsOneWidget);
+      expect(find.textContaining('while the app is running'), findsNothing);
 
       await tester.runAsync(() async {
         await tester.tap(
@@ -423,11 +424,8 @@ void main() {
         isFalse,
         reason: 'the switch still shows the value the page was built with',
       );
-      expect(
-        find.text('Turned off for this place'),
-        findsOneWidget,
-        reason: 'the subtitle still describes the old state',
-      );
+      // The row is flat in both states: the switch itself carries the state.
+      expect(find.text('Turned off for this place'), findsNothing);
       expect(find.textContaining('while the app is running'), findsNothing);
 
       // And back on, so the control is two-way rather than one-way.

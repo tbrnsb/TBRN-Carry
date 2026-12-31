@@ -1,13 +1,152 @@
+import '../utils/civil_calendar.dart';
+
+import 'package:clock/clock.dart';
+
+import '../models/money_plan.dart';
+
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:daily_companion/models/index.dart';
+import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/services/csv_document.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/utils/date_window.dart';
 
 enum TransactionFilter { all, expenses, income }
 
+/// The balance split by how the money actually moved.
+///
+/// Each value is a NET answer for one bucket: income grows it, expenses shrink
+/// it, so the bucket is "the balance of my cash", not "how much cash I spent".
+/// A bucket can legitimately be negative — more cash spent than cash received
+/// in the period — and the headline balance above it already reads that way.
+///
+/// The three buckets tile EVERY record exactly once, which is what makes
+/// [total] reconcile with the provider's balance by construction — see
+/// [TransactionProvider.paymentSplit]. Field order matters to nothing but the
+/// tests; the enum stays `cash`/`online` and `null` is the only third state.
+class PaymentSplit {
+  const PaymentSplit({this.cash = 0, this.online = 0, this.unspecified = 0});
+
+  final double cash;
+  final double online;
+
+  /// Records written before the field existed, left `null` on the way in —
+  /// real money, but never guessed into a method. Displayed only when
+  /// non-zero, because for any ledger started after this field existed it is
+  /// always zero.
+  final double unspecified;
+
+  double get total => cash + online + unspecified;
+}
+
+/// The cash/online/unspecified split of [rows].
+///
+/// The caller supplies the ROWS, and with them the rules: the live/deleted and
+/// my-ledger decisions stay with whoever already owns them — for the month
+/// view that is [TransactionProvider._viewTransactions]. A second copy of
+/// "which rows count" here would let this split drift from the net balance it
+/// sits underneath, which is the discrepancy this whole workstream exists to
+/// remove.
+///
+/// CASH IS NOT THE DEFAULT. A `null` payment method is not cash, it is
+/// unknown: the difference between the two is exactly one honest number
+/// versus one invented fact.
+PaymentSplit splitByPaymentMethod(
+  Iterable<Transaction> rows, {
+  Currency currency = Currency.rs,
+}) {
+  var cash = 0;
+  var online = 0;
+  var unspecified = 0;
+
+  for (final t in transactionsInCurrency(rows, currency)) {
+    final signed = t.isIncome ? t.amountInMinorUnits : -t.amountInMinorUnits;
+    switch (t.paymentMethod) {
+      case PaymentMethod.cash:
+        cash += signed;
+      case PaymentMethod.online:
+        online += signed;
+      case null:
+        unspecified += signed;
+    }
+  }
+
+  return PaymentSplit(
+    cash: currency.fromMinorUnits(cash),
+    online: currency.fromMinorUnits(online),
+    unspecified: currency.fromMinorUnits(unspecified),
+  );
+}
+
 class TransactionProvider extends ChangeNotifier {
-  final StorageService _storageService = StorageService();
+  /// [storage] is the practice instance while a tutorial runs. Null means the
+  /// real singleton, which is what every production call site gets.
+  ///
+  /// [settings] is the live settings provider, so a currency change made through
+  /// [changeCurrency] updates the same object the screens watch. Null is only
+  /// used by isolated tests and the practice session; it falls back to a private
+  /// provider that still persists the choice and updates [AppFormat].
+  TransactionProvider({StorageService? storage, SettingsProvider? settings})
+    : _storageService = storage ?? StorageService(),
+      _settings = settings ?? SettingsProvider() {
+    _settings.addListener(_calendarChanged);
+  }
+
+  // One event per successful write operation. Loading, edits, linking a
+  // payment, undoing an archive and restoring a backup do not post new money.
+  final _recorded = ValueNotifier<int>(0);
+  ValueListenable<int> get recorded => _recorded;
+
+  CivilCalendar _calendar = CivilCalendar.display;
+  void _calendarChanged() {
+    if (_calendar == CivilCalendar.display) return;
+    final old = _currentMonth;
+    final today = clock.now();
+    final anchor =
+        _selectedDay ?? (_calendar.sameMonth(old, today) ? today : old);
+    _calendar = CivilCalendar.display;
+    if (anchor == null || _allTransactions == null) return;
+    _selectWindow(anchor, _allTransactions!);
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _settings.removeListener(_calendarChanged);
+    _recorded.dispose();
+    super.dispose();
+  }
+
+  final StorageService _storageService;
+
+  /// The settings provider [changeCurrency] writes through.
+  ///
+  /// Mutable because a widget test may build the two providers separately; the
+  /// Settings screen attaches its own instance before asking for a change so
+  /// the currency it displays and the one the ledger writes cannot disagree.
+  SettingsProvider _settings;
+
+  /// Points currency changes at [settings].
+  void attachSettings(SettingsProvider settings) {
+    if (identical(settings, _settings)) return;
+    _settings.removeListener(_calendarChanged);
+    _settings = settings;
+    _settings.addListener(_calendarChanged);
+    _calendarChanged();
+  }
+
+  Currency get currency => _settings.currency;
+
+  Iterable<Transaction> myLedgerForCurrency([Currency? currency]) =>
+      transactionsInCurrency(myLedger, currency ?? this.currency);
+
+  bool _initialized = false;
+  bool _initializing = false;
+
+  /// Whether the first successful [initialize] has happened. Screens use this
+  /// to tell a loaded provider from one that has never run.
+  bool get isInitialized => _initialized;
 
   /// Which participant is "me" on each shared trip, by journey id.
   ///
@@ -26,12 +165,13 @@ class TransactionProvider extends ChangeNotifier {
   ///
   /// Separate from the month load because it answers a different question, and
   /// because a trip's answer can change at any time — the user can say "that's
-  /// me" long after the expenses exist. Safe to call again; it merges rather
-  /// than replacing, so a journey added since the last read is picked up
-  /// without dropping the ones already known.
+  /// me" long after the expenses exist. Replace the mapping on reload. A restore can change or
+  /// clear the local participant on a trip with the same ID.
   Future<void> loadLocalParticipants() async {
     try {
-      for (final journey in await _storageService.getAllJourneys()) {
+      final journeys = await _storageService.getAllJourneys();
+      _localParticipantByJourney.clear();
+      for (final journey in journeys) {
         if (journey.localParticipantId != null) {
           _localParticipantByJourney[journey.id] = journey.localParticipantId;
         }
@@ -106,7 +246,7 @@ class TransactionProvider extends ChangeNotifier {
     for (final t in sorted) {
       final meta = t.categoryMeta;
       if (seen.add(meta.id)) result.add(meta);
-      if (result.length >= 5) break;
+      if (result.length >= 8) break;
     }
     return result;
   }
@@ -159,9 +299,21 @@ class TransactionProvider extends ChangeNotifier {
   DateTime? get currentMonth => _currentMonth;
   TransactionFilter get filter => _filter;
 
+  // A local view change must not rebuild the launcher, reschedule alarms
+  // or recompute Overview totals on every keypress in search.
+  int _revision = 0;
+  int get dataRevision => _revision;
+  @override
+  void notifyListeners() {
+    _revision++;
+    super.notifyListeners();
+  }
+
+  void _viewChanged() => super.notifyListeners();
   set filter(TransactionFilter value) {
+    if (_filter == value) return;
     _filter = value;
-    notifyListeners();
+    _viewChanged();
   }
 
   // ===== search =====
@@ -174,13 +326,13 @@ class TransactionProvider extends ChangeNotifier {
   set search(TransactionSearchQuery value) {
     if (value == _search) return;
     _search = value;
-    notifyListeners();
+    _viewChanged();
   }
 
   void clearSearch() {
     if (_search == TransactionSearchQuery.none) return;
     _search = TransactionSearchQuery.none;
-    notifyListeners();
+    _viewChanged();
   }
 
   /// The rows a search returns, in the order the screen shows them.
@@ -216,16 +368,18 @@ class TransactionProvider extends ChangeNotifier {
   /// result set and stayed that way after search was closed. A search is a
   /// question asked on one screen and it must not outlive that screen, so the
   /// screen asks with an explicit query instead of moving a global.
-  List<Transaction> searchResultsFor(TransactionSearchQuery query) {
-    // Reads [myLedger] rather than re-applying the shared-trip rule to
-    // `_transactions`. Same reason as [_viewTransactions]: one definition of what
-    // counts, reached two ways instead of spelled out twice.
-    final ledger = myLedger;
-    if (query.isEmpty) {
-      return ledger.where(_filterAllows).toList();
-    }
-    return ledger.where((t) => _filterAllows(t) && query.matches(t)).toList();
-  }
+  List<Transaction> searchResultsFor(TransactionSearchQuery query) =>
+      query.resultsFor(myLedger.where(_filterAllows), fallback: currency);
+
+  List<Transaction> historyResults(
+    TransactionSearchQuery query, {
+    bool respectFilter = true,
+  }) => query.resultsFor(
+    respectFilter
+        ? allLiveMyLedgerTransactions().where(_filterAllows)
+        : allLiveMyLedgerTransactions(),
+    fallback: currency,
+  );
 
   bool _filterAllows(Transaction t) => switch (_filter) {
     TransactionFilter.all => true,
@@ -237,13 +391,11 @@ class TransactionProvider extends ChangeNotifier {
   ///
   /// Deliberately read from [searchResults] rather than recomputed, so a total
   /// shown beside search results can never disagree with the rows above it.
-  double get searchTotalExpenses => searchResults
-      .where((t) => t.isExpense)
-      .fold(0.0, (sum, t) => sum + t.amount);
+  double get searchTotalExpenses =>
+      sumTransactionAmounts(searchResults.where((t) => t.isExpense), currency);
 
-  double get searchTotalIncome => searchResults
-      .where((t) => t.isIncome)
-      .fold(0.0, (sum, t) => sum + t.amount);
+  double get searchTotalIncome =>
+      sumTransactionAmounts(searchResults.where((t) => t.isIncome), currency);
 
   List<Transaction> get filteredTransactions {
     // A selected day narrows the view, so the balance, the breakdown charts and
@@ -258,6 +410,63 @@ class TransactionProvider extends ChangeNotifier {
         return view.where((t) => t.isIncome).toList();
       case TransactionFilter.all:
         return view;
+    }
+  }
+
+  /// Whether [transaction] would appear in the list on screen right now.
+  ///
+  /// Asks [filteredTransactions] rather than re-deriving its rules, so the
+  /// two can never drift: a second copy of "what is visible" is exactly how a
+  /// saved row ends up invisible while everyone believes it is shown. This is
+  /// the predicate behind the banner and the SnackBar that explain a save the
+  /// view cannot display.
+  bool isVisibleInCurrentView(Transaction transaction) =>
+      filteredTransactions.any((t) => t.id == transaction.id);
+
+  /// The most recent write that succeeded but cannot be seen on this screen.
+  ///
+  /// Set by [addTransaction] and [updateTransaction] whenever the row they
+  /// just wrote is not in [filteredTransactions] — hidden by the
+  /// Income/Expenses chip, by a selected day, or by belonging to a month the
+  /// view is not showing. The transactions screen turns this into a persistent
+  /// banner and a one-shot SnackBar, which is the whole point: a save that
+  /// lands behind a filter used to vanish from history while the headline
+  /// balance moved by its amount, with nothing on screen to say where it went.
+  ///
+  /// NOT cleared when a later save IS visible. An older row can still be
+  /// invisible after a newer save lands on screen, and the banner exists to
+  /// explain invisible rows — every reader checks [isVisibleInCurrentView]
+  /// first, so it stops mattering the moment the row itself becomes visible.
+  Transaction? _lastHiddenSave;
+
+  /// The hidden save the one-shot SnackBar has already announced.
+  ///
+  /// THIS LIVES HERE, not on the screen's state: the home tab rebuilds its
+  /// screen state on every return, so a memo there re-announced the same row
+  /// on every visit — a one-shot nudge that fired forever. The record and
+  /// its announcement share an owner.
+  String? _announcedHiddenSaveId;
+
+  /// Whether the last hidden save has not been announced yet.
+  ///
+  /// Consuming marks it: the read and the mark are one method, because a
+  /// screen that builds twice between frames cannot skip the mark.
+  bool consumeHiddenSaveAnnouncement() {
+    final save = _lastHiddenSave;
+    if (save == null || save.id == _announcedHiddenSaveId) return false;
+    _announcedHiddenSaveId = save.id;
+    return true;
+  }
+
+  Transaction? get lastHiddenSave => _lastHiddenSave;
+
+  /// Records [transaction] as hidden when the current view cannot show it.
+  ///
+  /// Called AFTER the caches are updated, so [isVisibleInCurrentView] judges
+  /// the row against the state the next notifyListeners will deliver.
+  void _noteSaveVisibility(Transaction transaction) {
+    if (!isVisibleInCurrentView(transaction)) {
+      _lastHiddenSave = transaction;
     }
   }
 
@@ -283,7 +492,7 @@ class TransactionProvider extends ChangeNotifier {
   /// [filteredTransactions], and mixing them in would make it impossible to ask
   /// "what is in my month?" independently of "what am I currently looking at?".
   List<Transaction> get myLedger {
-    final raw = _transactions.where((t) => !t.isDeleted);
+    final raw = _transactions.where((t) => !t.isDeleted && !t.isArchived);
     return raw
         .where(isMyLedgerEntryFor(_localParticipantFor))
         .toList(growable: false);
@@ -306,7 +515,7 @@ class TransactionProvider extends ChangeNotifier {
   ) async {
     final raw = await _storageService.getTransactionsForMonth(year, month);
     return raw
-        .where((t) => !t.isDeleted)
+        .where((t) => !t.isDeleted && !t.isArchived)
         .where(isMyLedgerEntryFor(_localParticipantFor))
         .toList(growable: false);
   }
@@ -331,6 +540,10 @@ class TransactionProvider extends ChangeNotifier {
         .toList();
   }
 
+  /// Count the entries behind the printed totals, independent of ledger filters.
+  int get periodEntryCount =>
+      transactionsInCurrency(_viewTransactions, currency).length;
+
   /// The day the user narrowed the view to, or null for the whole month.
   DateTime? get selectedDay => _selectedDay;
 
@@ -347,7 +560,7 @@ class TransactionProvider extends ChangeNotifier {
     if (day == null) {
       if (_selectedDay == null) return const DaySelectionAlreadyWholeMonth();
       _selectedDay = null;
-      notifyListeners();
+      _viewChanged();
       return const DaySelectionCleared();
     }
 
@@ -363,11 +576,10 @@ class TransactionProvider extends ChangeNotifier {
     }
 
     final loaded = _currentMonth;
-    if (loaded != null &&
-        (day.year != loaded.year || day.month != loaded.month)) {
+    if (loaded != null && !_calendar.sameMonth(loaded, day)) {
       // Refused, and SAID SO. Silently ignoring a day in another month is what
       // made this feel broken: the user taps the 14th and nothing at all happens.
-      return DayOutsideLoadedMonth(DateTime(loaded.year, loaded.month));
+      return DayOutsideLoadedMonth(loaded);
     }
 
     final current = _selectedDay;
@@ -381,7 +593,7 @@ class TransactionProvider extends ChangeNotifier {
     }
 
     _selectedDay = DateTime(day.year, day.month, day.day);
-    notifyListeners();
+    _viewChanged();
     return DaySelected(day);
   }
 
@@ -405,14 +617,14 @@ class TransactionProvider extends ChangeNotifier {
   /// the journeys 7-day bar chart was deleted: a chart of mostly empty bars
   /// looks like a rendering fault and carries no information.
   List<({DateTime day, double income, double expenses})> get dailyTotals {
-    final totals = <DateTime, ({double income, double expenses})>{};
+    final totals = <DateTime, ({int income, int expenses})>{};
 
-    for (final t in _viewTransactions) {
+    for (final t in transactionsInCurrency(_viewTransactions, currency)) {
       final day = DateTime(t.date.year, t.date.month, t.date.day);
-      final current = totals[day] ?? (income: 0.0, expenses: 0.0);
+      final current = totals[day] ?? (income: 0, expenses: 0);
       totals[day] = (
-        income: current.income + (t.isIncome ? t.amount : 0),
-        expenses: current.expenses + (t.isExpense ? t.amount : 0),
+        income: current.income + (t.isIncome ? t.amountInMinorUnits : 0),
+        expenses: current.expenses + (t.isExpense ? t.amountInMinorUnits : 0),
       );
     }
 
@@ -421,8 +633,8 @@ class TransactionProvider extends ChangeNotifier {
       for (final day in days)
         (
           day: day,
-          income: totals[day]!.income,
-          expenses: totals[day]!.expenses,
+          income: currency.fromMinorUnits(totals[day]!.income),
+          expenses: currency.fromMinorUnits(totals[day]!.expenses),
         ),
     ];
   }
@@ -434,23 +646,216 @@ class TransactionProvider extends ChangeNotifier {
   /// [filter]: the All/Expenses/Income chips narrow the list below this, while
   /// this is a summary of the period. Making the balance change every time a
   /// filter is tapped reads as a fault rather than a mode.
-  double get totalIncome => _viewTransactions
-      .where((t) => t.isIncome)
-      .fold(0.0, (sum, t) => sum + t.amount);
+  double get totalIncome => sumTransactionAmounts(
+    _viewTransactions.where((t) => t.isIncome),
+    currency,
+  );
 
-  double get totalExpenses => _viewTransactions
-      .where((t) => t.isExpense)
-      .fold(0.0, (sum, t) => sum + t.amount);
+  double get totalExpenses => sumTransactionAmounts(
+    _viewTransactions.where((t) => t.isExpense),
+    currency,
+  );
 
-  double get balance => totalIncome - totalExpenses;
+  double get balance =>
+      sumTransactionAmounts(_viewTransactions, currency, signed: true);
 
+  Map<Currency, ({double income, double expenses, double balance})>
+  get periodTotalsByCurrency => _totalsByCurrency(_viewTransactions);
+
+  /// Totals for a calendar month, independent of the ledger's selected view.
+  Map<Currency, ({double income, double expenses, double balance})>
+  periodTotalsByCurrencyForMonth(DateTime month) {
+    final window = CivilCalendar.display.window(month);
+    bool inMonth(Transaction row) =>
+        !row.date.isBefore(window.start) && row.date.isBefore(window.end);
+    // A selected day, another month, or loadAllTransactions() can make the
+    // ledger view differ from the calendar month requested by a widget.
+    if (_selectedDay == null &&
+        _currentMonth == window.start &&
+        _transactions.every(inMonth)) {
+      return periodTotalsByCurrency;
+    }
+    return _totalsByCurrency(allLiveMyLedgerTransactions().where(inMonth));
+  }
+
+  Map<Currency, ({double income, double expenses, double balance})>
+  _totalsByCurrency(Iterable<Transaction> rows) {
+    final totals = <Currency, ({int income, int expenses})>{};
+    for (final transaction in rows) {
+      final unit = transaction.currencyOr(currency);
+      final previous = totals[unit] ?? (income: 0, expenses: 0);
+      final amount = transaction.amountInMinorUnits;
+      totals[unit] = (
+        income: previous.income + (transaction.isIncome ? amount : 0),
+        expenses: previous.expenses + (transaction.isExpense ? amount : 0),
+      );
+    }
+    return {
+      for (final MapEntry(key: unit, value: totals) in totals.entries)
+        unit: (
+          income: unit.fromMinorUnits(totals.income),
+          expenses: unit.fromMinorUnits(totals.expenses),
+          balance: unit.fromMinorUnits(totals.income - totals.expenses),
+        ),
+    };
+  }
+
+  /// The REAL balance: every live record that counts as mine, across all time.
+  ///
+  /// [balance] above is the period's net — October's 7,400 and November's
+  /// -1,210 are two answers to "how did this month go". The number a person
+  /// means by "my balance" is the one they actually have, so this sums the wide
+  /// cache from the beginning of the ledger instead of the month on screen.
+  /// The period net stays on the card below it, labelled, so neither number
+  /// replaces the other.
+  MoneyPlan planFor(Currency unit) => _storageService.planFor(unit);
+  bool countsForPlan(Transaction t) =>
+      isMyLedgerEntry(t, localParticipantIdFor: _localParticipantFor);
+
+  MoneySnapshot money({DateTime? at, Currency? unit, String? exclude}) {
+    final chosen = unit ?? currency;
+    return MoneySnapshot(
+      planFor(chosen),
+      allLiveMyLedgerTransactions().where(
+        (t) => t.id != exclude && t.currencyOr(currency) == chosen,
+      ),
+      at ?? DateTime.now(),
+    );
+  }
+
+  bool hasReceipt(PurchaseIdea idea) =>
+      _storageService.containsTransaction(idea.receiptId);
+  bool _savingPlan = false;
+  Future<void> editPlan(
+    MoneySnapshot expected,
+    void Function(MoneyPlan) edit, {
+    DateTime? now,
+    bool planningOnly = false,
+  }) async {
+    if (_savingPlan || !_initialized) {
+      throw StateError('Please wait for your ledger to finish loading.');
+    }
+    final at = now ?? DateTime.now();
+    final before = money(at: at);
+    if (before.plan.currency != expected.plan.currency ||
+        before.plan.revision != expected.plan.revision ||
+        before.window.start != expected.window.start ||
+        !before.hasSameBalances(expected)) {
+      throw StateError('Plan changed. Please reopen it.');
+    }
+    final fresh = MoneyPlan.read(before.plan.toJson());
+    edit(fresh);
+    if (!planningOnly) fresh.budgeting = true;
+    fresh.revision++;
+    final after = MoneySnapshot(fresh, allLiveMyLedgerTransactions(), at);
+    if (after.cash < 0 && after.cash < before.cash) {
+      throw StateError("This contribution exceeds your available cash.");
+    }
+    if ((after.free < 0 && after.free < before.free) ||
+        after.pots.entries.any(
+          (e) => e.value < 0 && e.value < (before.pots[e.key] ?? 0),
+        )) {
+      throw StateError(
+        'There is not enough unallocated money. Reduce the amount or move money first.',
+      );
+    }
+    if (after.categories.entries.any(
+      (e) =>
+          e.value.left < 0 &&
+          e.value.left < (before.categories[e.key]?.left ?? 0) &&
+          before.categories.containsKey(e.key),
+    )) {
+      throw StateError(
+        'This would take money already spent. Reduce the transfer.',
+      );
+    }
+    _savingPlan = true;
+    try {
+      await _storageService.savePlan(fresh);
+      notifyListeners();
+    } finally {
+      _savingPlan = false;
+    }
+  }
+
+  double get actualBalance => actualBalancesByCurrency[currency] ?? 0;
+
+  Map<Currency, double> get actualBalancesByCurrency =>
+      balancesFor(allLiveMyLedgerTransactions());
+
+  Map<Currency, double> balancesFor(Iterable<Transaction> rows) {
+    final totals = Map<Currency, double>.of(
+      transactionAmountsByCurrency(rows, currency, signed: true),
+    );
+    for (final unit in _storageService.plannedCurrencies) {
+      final invested = planFor(unit).invested();
+      if (invested != 0) {
+        totals[unit] = unit.fromMinorUnits(
+          ((totals[unit] ?? 0) * 100).round() - invested,
+        );
+      }
+    }
+    return totals;
+  }
+
+  PaymentSplit get actualPaymentSplit {
+    final split = splitByPaymentMethod(
+      allLiveMyLedgerTransactions(),
+      currency: currency,
+    );
+    final plan = planFor(currency);
+    return PaymentSplit(
+      cash:
+          split.cash -
+          currency.fromMinorUnits(plan.invested(method: PaymentMethod.cash)),
+      online:
+          split.online -
+          currency.fromMinorUnits(plan.invested(method: PaymentMethod.online)),
+      unspecified: split.unspecified,
+    );
+  }
+
+  /// The balance above, split by how the money actually moved.
+  ///
+  /// Reads [_viewTransactions] — the SAME list every total on the screen
+  /// reads — so the shared-trip rule, the trash and a selected day all apply
+  /// exactly as they do to [balance]. That is what makes the invariant hold:
+  /// each record has exactly one payment bucket, so `cash + online +
+  /// unspecified == balance`, row for row, always. Deriving the split from any
+  /// narrower or wider list would let the summary scene disagree with its own
+  /// headline, which is the two-numbers-on-one-screen fault the `myLedger`
+  /// accessor was written to end — do not re-derive anything here.
+  ///
+  /// Like [balance], this follows a selected day and deliberately ignores the
+  /// All/Expenses/Income chips: it answers "how did the money in this period
+  /// move", not "what am I currently looking at".
+  PaymentSplit get paymentSplit =>
+      splitByPaymentMethod(_viewTransactions, currency: currency);
+
+  /// Reloads the provider. Always a real read: callers such as imports and
+  /// tests depend on a second call picking up what storage now holds.
   Future<void> initialize() async {
     _currentMonth = DateTime.now();
     // Before the month load, because a trip expense is only ever classified once
     // the map that says who "me" is has been read.
     await loadLocalParticipants();
     await loadRecentCustomCategories();
-    await loadTransactionsForMonth(_currentMonth!.year, _currentMonth!.month);
+    await loadMonthContaining(_currentMonth!);
+    _initialized = true;
+  }
+
+  /// The mount-time initialiser. Home calls this on every mount, including the
+  /// remount back to real data after a practice session. The second call must
+  /// not notify listeners, or `HomeWidgetRefresh` would schedule a widget write
+  /// after the isolation baseline. An explicit [initialize] still reloads.
+  Future<void> initializeIfNeeded() async {
+    if (_initialized || _initializing) return;
+    _initializing = true;
+    try {
+      await initialize();
+    } finally {
+      _initializing = false;
+    }
   }
 
   /// Re-reads the user's own categories from storage.
@@ -489,10 +894,57 @@ class TransactionProvider extends ChangeNotifier {
         for (final category in stored)
           if (category.kind == CategoryKind.income) category.name,
       ];
-      CategoryRegistry.setCustomCategories(stored);
+      // A practice provider must still fill its own lists -- the mission's form
+      // needs them -- but the registry is static and shared with every real
+      // screen. Letting an empty practice box publish would blank the user's
+      // colours and icons for as long as the tour runs.
+      if (!_storageService.isPractice) {
+        CategoryRegistry.setCustomCategories(stored);
+      }
+      // ONE-TIME (idempotent) repair of rows written before categories had a
+      // stable id. It runs here because this is the point where the categories
+      // and the rows are both reachable, and it also covers a restored backup:
+      // the restore reload path calls this method. A practice provider skips
+      // it: the static registry was not touched, and rewriting practice rows
+      // during a tour buys nothing.
+      if (!_storageService.isPractice) {
+        try {
+          await _storageService.migrateTransactionCategoryIds(stored);
+        } catch (error) {
+          // Non-fatal, and never thrown at the user: rendering already resolves
+          // by name/alias, so a failure leaves the app correct and simply retries
+          // the write next time. Named in the log so a repeating failure is
+          // visible instead of vanishing.
+          debugPrint('Category id migration failed: $error');
+        }
+      }
       notifyListeners();
     } catch (e) {
       _error = 'Failed to load custom categories: $e';
+    }
+  }
+
+  Future<CategoryMeta?> createTransactionCategory(
+    CustomCategory category,
+  ) async {
+    try {
+      await _storageService.addCustomCategory(category);
+      await loadRecentCustomCategories();
+      // Storage may suffix a reused ID after a rename or a cross-kind collision.
+      final stored = await _storageService.getCustomCategories();
+      final saved = stored
+          .where(
+            (c) =>
+                c.kind == category.kind &&
+                c.name.trim().toLowerCase() ==
+                    category.name.trim().toLowerCase(),
+          )
+          .firstOrNull;
+      return saved == null ? null : CategoryRegistry.metaForCustom(saved);
+    } catch (e) {
+      _error = 'Failed to save custom category: $e';
+      notifyListeners();
+      return null;
     }
   }
 
@@ -534,15 +986,27 @@ class TransactionProvider extends ChangeNotifier {
   ///   expense into a file the user then shares, and re-importing that file would
   ///   bring it back as if it were theirs. The trip's own costs belong to the
   ///   trip's own share file, which is `TripSnapshot` and not this.
-  String exportCurrentMonthCsv() {
+  String exportCurrentMonthCsv({List<Location> locations = const []}) {
     final live = _transactions
-        .where((t) => !t.isDeleted)
+        .where((t) => !t.isDeleted && !t.isArchived)
         .where(isMyLedgerEntryFor(_localParticipantFor))
         .toList();
 
+    // Saved places are not owned here, so the caller passes them in. The id is
+    // what the transaction stores; the NAME is what the file shows a human and
+    // what import resolves back to the same saved place.
+    final placeNames = {
+      for (final location in locations) location.id: location.name,
+    };
+
     final csvRows = <String>[
       CsvDocument.header,
-      for (final t in live) CsvDocument.encodeRow(t, currencySymbol: ''),
+      for (final t in live)
+        CsvDocument.encodeRow(
+          t,
+          fallbackCurrency: currency,
+          placeName: t.locationId == null ? null : placeNames[t.locationId],
+        ),
     ];
     return csvRows.join('\n');
   }
@@ -557,7 +1021,7 @@ class TransactionProvider extends ChangeNotifier {
   Future<List<Transaction>> existingLedgerForImport() async {
     final all = await _storageService.getAllTransactions();
     return all
-        .where((t) => !t.isDeleted)
+        .where((t) => !t.isDeleted && !t.isArchived)
         .where(isMyLedgerEntryFor(_localParticipantFor))
         .toList();
   }
@@ -575,21 +1039,23 @@ class TransactionProvider extends ChangeNotifier {
     if (items.isEmpty) return [];
     final written = <String>[];
     try {
-      for (final item in items) {
-        await _storageService.addTransaction(item);
+      for (final row in items) {
+        final item = row.currency == null ? row.inCurrency(currency) : row;
+        if (!await _storageService.addTransactionIfAbsent(item)) continue;
         written.add(item.id);
         if (_isInLoadedMonth(item.date)) {
           _transactions.add(item);
         }
         _allTransactions?.add(item);
       }
-      notifyListeners();
-      return written;
     } catch (e) {
       _error = 'Failed to import transactions: $e';
-      notifyListeners();
-      return written;
     }
+    // A batch may have committed some rows before an error. Signal once,
+    // even for a large import, and stay silent on a duplicate-only batch.
+    if (written.isNotEmpty) _recorded.value++;
+    notifyListeners();
+    return written;
   }
 
   /// Registers [name] as a custom expense category, if it is not one already.
@@ -600,6 +1066,54 @@ class TransactionProvider extends ChangeNotifier {
   /// with a `customName`, never added as a new `ExpenseCategory` value.
   Future<void> registerImportedCategory(String name) => addCustomCategory(name);
 
+  /// Re-reads the loaded month and the wide cache from storage.
+  ///
+  /// For writes that happen OUTSIDE this provider. Deleting a custom category
+  /// rewrites every row filed under it to Other in the storage box, but the
+  /// provider's caches still hold the old records — so the Transactions tab kept
+  /// showing the deleted category's name until a month switch reloaded it. The
+  /// storage rewrite stays the source of truth; this is only how the live view
+  /// hears about it.
+  ///
+  /// Unlike [loadTransactionsForMonth], this is not navigation: it keeps the
+  /// loaded month and the selected day, and does not flash the loading state.
+  /// It notifies once, after both caches are in step again.
+  Future<void> refreshTransactions() async {
+    final month = _currentMonth;
+    if (month == null) return;
+    try {
+      await _readLedgerMonth(month);
+      notifyListeners();
+    } catch (e) {
+      _error = 'Failed to refresh transactions: $e';
+      notifyListeners();
+    }
+  }
+
+  /// Keeps each entry's currency, or relabels historical amounts to [next].
+  Future<void> changeCurrency(
+    Currency next, {
+    required bool updateExisting,
+  }) async {
+    if (next == currency) return;
+    try {
+      await _storageService.migrateTransactionMoney(
+        currency,
+        relabelAs: updateExisting ? next : null,
+        preserveLegacySymbols: !updateExisting,
+      );
+      await _settings.setCurrency(next);
+      if (_currentMonth == null) {
+        notifyListeners();
+        return;
+      }
+      await refreshTransactions();
+    } catch (e) {
+      _error = 'Failed to change currency: $e';
+      notifyListeners();
+    }
+  }
+
   Future<void> loadAllTransactions() async {
     _isLoading = true;
     _error = null;
@@ -607,7 +1121,7 @@ class TransactionProvider extends ChangeNotifier {
 
     try {
       final all = await _storageService.getAllTransactions();
-      _transactions = all;
+      _transactions = [...all];
       _allTransactions = all;
     } catch (e) {
       _error = 'Failed to load transactions: $e';
@@ -617,22 +1131,34 @@ class TransactionProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> loadTransactionsForMonth(int year, int month) async {
+  /// Both views must reflect the same live rows, including external edits.
+  /// Decode Hive once, then select the month from that snapshot.
+  void _selectWindow(DateTime anchor, List<Transaction> all) {
+    _calendar = CivilCalendar.display;
+    final w = _calendar.window(anchor);
+    _currentMonth = w.start;
+    _transactions = [
+      for (final row in all)
+        if (!row.date.isBefore(w.start) && row.date.isBefore(w.end)) row,
+    ];
+  }
+
+  Future<void> _readLedgerMonth(DateTime anchor) async {
+    final all = await _storageService.getAllTransactions();
+    _selectWindow(anchor, all);
+    _allTransactions = all;
+  }
+
+  Future<void> loadTransactionsForMonth(int year, int month) =>
+      loadMonthContaining(DateTime(year, month));
+
+  Future<void> loadMonthContaining(DateTime anchor) async {
     _isLoading = true;
     _error = null;
     notifyListeners();
 
     try {
-      _transactions = await _storageService.getTransactionsForMonth(
-        year,
-        month,
-      );
-      // The wide cache is a separate read rather than a filter of the month just
-      // loaded: a year budget has to see eleven other months, and rebuilding the
-      // whole list here would put the cost of every month change on a screen that
-      // only ever shows one of them.
-      _allTransactions = await _storageService.getAllTransactions();
-      _currentMonth = DateTime(year, month);
+      await _readLedgerMonth(anchor);
       // A day belongs to a month. Moving months has to drop the selection, or
       // the view stays narrowed to a day that is not loaded.
       _selectedDay = null;
@@ -651,7 +1177,7 @@ class TransactionProvider extends ChangeNotifier {
   bool _isInLoadedMonth(DateTime date) {
     final month = _currentMonth;
     if (month == null) return false;
-    return date.year == month.year && date.month == month.month;
+    return _calendar.sameMonth(month, date);
   }
 
   /// Writes [transaction] and folds it into the loaded month view.
@@ -665,17 +1191,39 @@ class TransactionProvider extends ChangeNotifier {
   /// [transactions]. The add sheets let the user pick any past date, so this is
   /// routine — and appending anyway put a foreign row into this month's totals,
   /// breakdown chart and list, which then disagreed with storage until the month
-  /// was reloaded. The write still happens, so the record is there when the user
-  /// visits the month it belongs to.
-  Future<bool> addTransaction(Transaction transaction) async {
+  /// was reloaded. The write still happens — to storage, to the
+  /// all-transactions cache and to the listeners — so the record is there when
+  /// the user visits the month it belongs to, and a hidden-save explanation is
+  /// recorded ([lastHiddenSave]) so the screen can say where the row went
+  /// instead of letting it vanish while the balance moves.
+  Future<bool> addTransaction(Transaction row) async {
     try {
-      await _storageService.addTransaction(transaction);
+      final transaction = row.currency == null ? row.inCurrency(currency) : row;
+      // A retried save must not append a second in-memory row while
+      // overwriting the same ID on disk. Edits use updateTransaction.
+      if (!await _storageService.addTransactionIfAbsent(transaction)) {
+        _error = transaction.id.startsWith('purchase-')
+            ? 'This purchase has already been recorded.'
+            : 'This transaction has already been recorded.';
+        notifyListeners();
+        return false;
+      }
+      if (transaction.id.startsWith('purchase-')) {
+        // The receipt is durable even if cleanup must wait for restart.
+        try {
+          await _storageService.recoverPurchases(unit: transaction.currency);
+        } catch (_) {
+          debugPrint('Purchase idea cleanup deferred until restart.');
+        }
+      }
       if (_isInLoadedMonth(transaction.date)) {
         _transactions.add(transaction);
       }
       // The wide cache has to hear about the write too, or a year budget would
       // keep reporting the figure from before this expense existed.
       _allTransactions?.add(transaction);
+      _recorded.value++;
+      _noteSaveVisibility(transaction);
       notifyListeners();
       return true;
     } catch (e) {
@@ -691,29 +1239,48 @@ class TransactionProvider extends ChangeNotifier {
   /// one into it adds the new row. Both directions used to leave the month view
   /// disagreeing with storage: the first left a duplicate counting towards the
   /// totals, the second made a just-saved record invisible.
-  Future<bool> updateTransaction(Transaction transaction) async {
+  Future<bool> updateTransaction(Transaction row) async {
     try {
+      final existing = _storageService.getTransaction(row.id);
+      final unit = existing?.currency ?? row.currency ?? currency;
+      final transaction = row.currency == unit ? row : row.inCurrency(unit);
       await _storageService.updateTransaction(transaction);
-      final index = _transactions.indexWhere((t) => t.id == transaction.id);
-
-      if (_isInLoadedMonth(transaction.date)) {
-        if (index == -1) {
-          _transactions.add(transaction);
-        } else {
-          _transactions[index] = transaction;
-        }
-      } else if (index != -1) {
-        _transactions.removeAt(index);
+      _cacheStoredTransaction(transaction);
+      if (!transaction.isDeleted && !transaction.isArchived) {
+        _noteSaveVisibility(transaction);
       }
-      _replaceInWideCache(
-        transaction,
-        keepInMonth: _isInLoadedMonth(transaction.date),
-      );
       notifyListeners();
       return true;
     } catch (e) {
       _error = 'Failed to update transaction: $e';
       notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> enrichTransactionLocation(
+    String id, {
+    required double latitude,
+    required double longitude,
+    required DateTime locationCapturedAt,
+    String? expectedLocationId,
+    String? locationId,
+  }) async {
+    try {
+      final replacement = await _storageService.enrichTransactionLocation(
+        id,
+        latitude: latitude,
+        longitude: longitude,
+        locationCapturedAt: locationCapturedAt,
+        expectedLocationId: expectedLocationId,
+        locationId: locationId,
+      );
+      if (replacement == null) return false;
+      final current = _storageService.getTransaction(id);
+      if (current != null) _cacheStoredTransaction(current);
+      notifyListeners();
+      return true;
+    } catch (_) {
       return false;
     }
   }
@@ -725,7 +1292,11 @@ class TransactionProvider extends ChangeNotifier {
   /// putting the expense straight back: an import only ever adds, so without a
   /// record of the deletion the user would watch it reappear every time, with
   /// nothing they can do about it.
-  Future<void> deleteTransaction(String id) async {
+  ///
+  /// Returns whether the storage delete succeeded. A failed delete must not be
+  /// mistaken for a success by the permanent-delete paths, which tombstone the
+  /// journey only once the row is really gone.
+  Future<bool> deleteTransaction(String id) async {
     final transaction = _transactions
         .where((t) => t.id == id)
         .cast<Transaction?>()
@@ -740,9 +1311,11 @@ class TransactionProvider extends ChangeNotifier {
       if (transaction != null) {
         await _noteRemovalOnJourney(transaction);
       }
+      return true;
     } catch (e) {
       _error = 'Failed to delete transaction: $e';
       notifyListeners();
+      return false;
     }
   }
 
@@ -780,11 +1353,16 @@ class TransactionProvider extends ChangeNotifier {
   /// still in the trip, so tombstoning it would make a restore come back as a
   /// duplicate of something the importer already knows it may not re-add.
   Future<bool> moveToTrash(String id) async {
-    final target = _findInCaches(id);
+    // An archived row is in NEITHER cache — archiving drops it from both — so
+    // deleting one from the Archived screen has to reach storage to find it.
+    final target = _findInCaches(id) ?? await _findArchived(id);
     if (target == null || target.isDeleted) return false;
 
     try {
-      final trashed = target.withDeletedAt(DateTime.now());
+      // Clearing the archive flag on the way to the trash is deliberate: a row
+      // restored from the trash belongs back in the live ledger, not silently
+      // back in the archive where the ledger still cannot show it.
+      final trashed = target.withDeletedAt(DateTime.now()).withArchivedAt(null);
       await _storageService.updateTransaction(trashed);
 
       // Dropped from BOTH caches by hand rather than delegated to
@@ -815,7 +1393,9 @@ class TransactionProvider extends ChangeNotifier {
     if (target == null || !target.isDeleted) return false;
 
     try {
-      final live = target.withDeletedAt(null);
+      // Also clears an archive flag, so "restored" always means "back in the
+      // live ledger" even if a record somehow carried both flags.
+      final live = target.withDeletedAt(null).withArchivedAt(null);
       await _storageService.updateTransaction(live);
 
       // Re-inserted into both caches. Into the MONTH list only when its date
@@ -837,6 +1417,76 @@ class TransactionProvider extends ChangeNotifier {
     }
   }
 
+  /// The archived records, newest archive first.
+  ///
+  /// A separate read rather than a filter of [transactions], because archived
+  /// rows are dropped from both caches and from every live storage query. The
+  /// Archived screen is the one place that wants them back.
+  Future<List<Transaction>> loadArchivedTransactions() async {
+    try {
+      return await _storageService.getArchivedTransactions();
+    } catch (e) {
+      _error = 'Failed to load the archive: $e';
+      notifyListeners();
+      return [];
+    }
+  }
+
+  /// Hides [id] from the ledger without deleting it.
+  ///
+  /// Not a trash: the row stays visible on the Archived screen and can be
+  /// restored in one tap. Dropped from both caches for the same reason a trash
+  /// is — a cache that kept it would keep counting it in the month total and
+  /// every wide-period budget while the list showed it gone.
+  Future<bool> archiveTransaction(String id) async {
+    final target = _findInCaches(id);
+    if (target == null || target.isDeleted || target.isArchived) return false;
+
+    try {
+      final archived = target.withArchivedAt(DateTime.now());
+      await _storageService.updateTransaction(archived);
+
+      _transactions.removeWhere((t) => t.id == id);
+      _allTransactions?.removeWhere((t) => t.id == id);
+
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _error = 'Failed to archive: $e';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Puts [id] back into the live ledger.
+  ///
+  /// Re-inserted into both caches, into the month list only when its date
+  /// belongs to the month on screen — restoring a March row while looking at
+  /// October should not put it in an October list.
+  Future<bool> unarchiveTransaction(String id) async {
+    final target = await _findArchived(id);
+    if (target == null || target.isDeleted || !target.isArchived) return false;
+
+    try {
+      final live = target.withArchivedAt(null);
+      await _storageService.updateTransaction(live);
+
+      _allTransactions?.removeWhere((t) => t.id == id);
+      _allTransactions?.add(live);
+      _transactions.removeWhere((t) => t.id == id);
+      if (_isInLoadedMonth(live.date)) {
+        _transactions.add(live);
+      }
+
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _error = 'Failed to restore from the archive: $e';
+      notifyListeners();
+      return false;
+    }
+  }
+
   /// Permanently removes [id]. Used by the trash screen's own delete action.
   ///
   /// The only irreversible path, and it is a deliberate tap behind the trash
@@ -846,11 +1496,14 @@ class TransactionProvider extends ChangeNotifier {
     final target = await _findTrashed(id);
     if (target == null) return false;
     try {
-      await deleteTransaction(id);
-      // deleteTransaction already drops it from both caches; this is the
-      // trashed row, which was never in either, so there is nothing left to do.
-      // The method is here as the named, testable entry point the trash screen
-      // calls, rather than the screen reaching into storage itself.
+      final deleted = await deleteTransaction(id);
+      // The storage delete can fail; tombstoning then would make a re-shared
+      // file refuse to restore a row the user still has.
+      if (!deleted) return false;
+      // The row is trashed, so it is in NEITHER cache: `deleteTransaction`
+      // found nothing to tombstone. The trashed record carries the journeyId,
+      // and this is the last moment it exists.
+      await _noteRemovalOnJourney(target);
       return true;
     } catch (e) {
       _error = 'Failed to delete: $e';
@@ -864,7 +1517,12 @@ class TransactionProvider extends ChangeNotifier {
     try {
       final trashed = await _storageService.getTrashedTransactions();
       for (final t in trashed) {
-        await deleteTransaction(t.id);
+        final deleted = await deleteTransaction(t.id);
+        // Tombstone the shared-trip rows that really did go. A trashed row is
+        // in neither cache, so `deleteTransaction` cannot do this itself.
+        if (deleted) {
+          await _noteRemovalOnJourney(t);
+        }
       }
       return trashed.length;
     } catch (e) {
@@ -884,6 +1542,17 @@ class TransactionProvider extends ChangeNotifier {
     if (inCache != null) return inCache;
     final trashed = await _storageService.getTrashedTransactions();
     for (final t in trashed) {
+      if (t.id == id) return t;
+    }
+    return null;
+  }
+
+  /// The archived record with [id], which is in NEITHER cache.
+  Future<Transaction?> _findArchived(String id) async {
+    final inCache = _findInCaches(id);
+    if (inCache != null) return inCache;
+    final archived = await _storageService.getArchivedTransactions();
+    for (final t in archived) {
       if (t.id == id) return t;
     }
     return null;
@@ -909,38 +1578,50 @@ class TransactionProvider extends ChangeNotifier {
     final journeyId = transaction.journeyId;
     if (journeyId == null) return;
 
-    final journey = await _storageService.getJourney(journeyId);
-    if (journey == null || !journey.isShared) return;
-
     try {
+      final journey = await _storageService.getJourney(journeyId);
+      if (journey == null || !journey.isShared) return;
+
       // withRemoved is the only way to add a tombstone, so the size cap lives
       // with the data rather than at each call site.
       await _storageService.updateJourney(journey.withRemoved(transaction.id));
     } catch (_) {
       // The deletion already succeeded. Failing here would report a problem the
       // user cannot act on, and the cost is only that a re-shared file might
-      // offer the expense back once.
+      // offer the expense back once. The READ is inside the same try as the
+      // WRITE: a journey read that throws must not turn a successful delete
+      // into a reported failure, or the permanent-delete paths would skip the
+      // tombstone they only write after a confirmed delete.
     }
   }
 
-  /// Puts [transaction] into the wide cache, or drops it.
-  ///
-  /// [keepInMonth] is false when the record has been re-dated out of the month
-  /// the cache would keep it in — but the wide cache keeps EVERYTHING, so it
-  /// only ever needs a replace, never a drop. Named for the month-list
-  /// decision so both caches are updated from the same call site and cannot
-  /// drift.
-  void _replaceInWideCache(
+  void _cacheStoredTransaction(Transaction transaction) {
+    final live = !transaction.isDeleted && !transaction.isArchived;
+    final id = transaction.id;
+    _putInCache(
+      _transactions,
+      transaction,
+      keep: live && _isInLoadedMonth(transaction.date),
+    );
+    final all = _allTransactions;
+    if (all != null) {
+      _putInCache(all, transaction, keep: live);
+    }
+    if (!live && _lastHiddenSave?.id == id) _lastHiddenSave = null;
+  }
+
+  void _putInCache(
+    List<Transaction> cache,
     Transaction transaction, {
-    required bool keepInMonth,
+    required bool keep,
   }) {
-    final cache = _allTransactions;
-    if (cache == null) return;
-    final index = cache.indexWhere((t) => t.id == transaction.id);
+    final index = cache.indexWhere((row) => row.id == transaction.id);
     if (index == -1) {
-      cache.add(transaction);
-    } else {
+      if (keep) cache.add(transaction);
+    } else if (keep) {
       cache[index] = transaction;
+    } else {
+      cache.removeAt(index);
     }
   }
 
@@ -970,9 +1651,39 @@ class TransactionProvider extends ChangeNotifier {
   }
 
   List<Transaction> get recentTransactions {
-    final sorted = [...myLedger]..sort((a, b) => b.date.compareTo(a.date));
-    return sorted;
+    // The shared rule, not a private copy: one definition of "first" across
+    // every screen that reads the ledger.
+    return transactionsNewestFirst(myLedger);
   }
+
+  /// The live expense total filed under [journeyId], across every month and
+  /// every payer.
+  ///
+  /// ONE DEFINITION of "what this trip cost" for display. The active card, the
+  /// Trips row, the Overview card, the detail hero and the home widget all call
+  /// this, so a shared trip cannot show the trip total on one screen and the
+  /// local person's share on another. The shared-trip ledger rule is
+  /// deliberately NOT applied here: a co-traveller's payment is still money the
+  /// trip spent. "Your share" is the summary's question, not the trip's.
+  ///
+  /// SYNCHRONOUS and over the wide cache, because the lists draw during a build
+  /// and cannot await a box read. Trashed rows are excluded, because they are
+  /// gone from the user's ledger. Settlement keeps its own wider, trashed-
+  /// inclusive query: the money really was spent on the trip, but the display
+  /// has to agree with the live expense list beside it.
+  double tripSpendForJourney(String journeyId) =>
+      sumTransactionAmounts(_liveTripExpenses(journeyId), currency);
+
+  Map<Currency, double> tripSpendsByCurrency(String journeyId) =>
+      transactionAmountsByCurrency(_liveTripExpenses(journeyId), currency);
+
+  Iterable<Expense> _liveTripExpenses(String journeyId) =>
+      (_allTransactions ?? _transactions).whereType<Expense>().where(
+        (expense) =>
+            !expense.isDeleted &&
+            !expense.isArchived &&
+            expense.journeyId == journeyId,
+      );
 
   /// The trip's expenses, trashed ones included.
   ///
@@ -1029,8 +1740,56 @@ class TransactionProvider extends ChangeNotifier {
     final all = _allTransactions;
     if (all == null) return const [];
     return all
-        .where((t) => !t.isDeleted && t.locationId == locationId)
+        .where(
+          (t) => !t.isDeleted && !t.isArchived && t.locationId == locationId,
+        )
         .toList();
+  }
+
+  /// Every live transaction filed under [meta]'s category.
+  ///
+  /// Like [transactionsAtLocation], this answers a question about the whole
+  /// history rather than the loaded month, so it reads [_allTransactions] and
+  /// never [filteredTransactions]. A category's total must not change because
+  /// the user browsed to another month or left the Income chip on.
+  ///
+  /// The match is on the SAME resolved category the row displays. A custom
+  /// category is stored on an old row as the name it had when the row was
+  /// written, while the registry follows renames — so the id is compared
+  /// first, and a custom row is also accepted when its current label is the
+  /// category's current name. A built-in id is stable and is never name-matched,
+  /// which keeps a custom "Food" from absorbing the built-in Food rows.
+  ///
+  /// [isIncome] narrows to one direction. It is optional because a metadata id
+  /// already carries its side in practice, and a caller that has checked the
+  /// side should not have to say it twice.
+  List<Transaction> transactionsForCategory(
+    CategoryMeta meta, {
+    bool? isIncome,
+    bool personalLedgerOnly = false,
+  }) {
+    final all = _allTransactions ?? _transactions;
+    final isCustom =
+        meta.id.startsWith('custom:') || meta.id.startsWith('suggested:');
+    final custom = isCustom
+        ? CategoryRegistry.customById(meta.id) ??
+              CategoryRegistry.customByName(meta.name)
+        : null;
+
+    return all.where((transaction) {
+      if (transaction.isDeleted || transaction.isArchived) return false;
+      if (isIncome != null && transaction.isIncome != isIncome) return false;
+      if (personalLedgerOnly && !countsForPlan(transaction)) return false;
+
+      final rowMeta = transaction.categoryMeta;
+      if (rowMeta.id == meta.id || rowMeta.id == custom?.id) return true;
+      if (!isCustom) return false;
+      final isCustomRow =
+          rowMeta.id.startsWith('custom:') ||
+          rowMeta.id.startsWith('suggested:');
+      return isCustomRow &&
+          transaction.effectiveCategoryName == (custom?.name ?? meta.name);
+    }).toList();
   }
 
   /// EVERY transaction on record, both directions, live only.
@@ -1048,15 +1807,52 @@ class TransactionProvider extends ChangeNotifier {
   /// whichever filter happens to be active.
   List<Transaction> allLiveTransactions() {
     final all = _allTransactions;
-    if (all == null) return _transactions.where((t) => !t.isDeleted).toList();
-    return all.where((t) => !t.isDeleted).toList();
+    if (all == null) {
+      return _transactions.where((t) => !t.isDeleted && !t.isArchived).toList();
+    }
+    return all.where((t) => !t.isDeleted && !t.isArchived).toList();
+  }
+
+  /// Every live transaction that counts as MY ledger, across all loaded months.
+  ///
+  /// The wide cache is what makes a whole-history question answerable; the
+  /// shared-trip rule is what makes the answer the user's own. [myLedger] is the
+  /// same rule for one month, and this is the whole-history counterpart the home
+  /// widget needs for a running balance.
+  List<Transaction> allLiveMyLedgerTransactions() {
+    final source = _allTransactions ?? _transactions;
+    return source
+        .where((t) => !t.isDeleted && !t.isArchived)
+        .where(isMyLedgerEntryFor(_localParticipantFor))
+        .toList(growable: false);
   }
 
   double getSpendingByCategory() {
-    return _viewTransactions
-        .where((t) => t.isExpense)
-        .fold(0.0, (sum, t) => sum + t.amount);
+    return totalExpenses;
   }
+
+  /// Net money kept in `[start, end)` — income minus expenses, my ledger only.
+  ///
+  /// This is the figure a savings target is measured against. It reads the SAME
+  /// wide cache and the SAME shared-trip rule as [spendIndex], because "what I
+  /// saved" and "what I spent" must not disagree about which rows are mine: a
+  /// co-traveller's expense is not my spending and must not reduce my saving.
+  ///
+  /// The all-transactions cache is used even for a day or a month that is
+  /// loaded, because a target's window is anchored on the wall clock rather than
+  /// on the month the user happens to be browsing. Falling back to the loaded
+  /// month keeps the reading available before the wide cache is first filled,
+  /// and is documented on [_allTransactions] as possibly incomplete.
+  ///
+  /// Half-open at the end, like every other window in the app: a row at exactly
+  /// [end] belongs to the next period, not this one.
+  double netForWindow(DateTime start, DateTime end) => sumTransactionAmounts(
+    allLiveMyLedgerTransactions().where(
+      (t) => !t.date.isBefore(start) && t.date.isBefore(end),
+    ),
+    currency,
+    signed: true,
+  );
 
   // ===== the one spending accessor =====
 
@@ -1089,9 +1885,20 @@ class TransactionProvider extends ChangeNotifier {
   BudgetSpendIndex spendIndex({
     BudgetPeriod period = BudgetPeriod.month,
     DateTime? anchor,
+    Currency? currency,
   }) {
-    final month = anchor ?? _currentMonth ?? DateTime.now();
-    final window = period.window(DateTime(month.year, month.month));
+    final unit = currency ?? this.currency;
+    final now = DateTime.now();
+    final loadedMonth = _currentMonth;
+    final month =
+        anchor ??
+        (period == BudgetPeriod.month && _calendar.sameMonth(loadedMonth, now)
+            ? now
+            : loadedMonth ?? now);
+    // The REAL anchor, day included. Month and year ignore it in `window`, but
+    // Day and Week must not: normalizing to the 1st first made `Day` measure
+    // the 1st and `Week` measure the week containing the 1st.
+    final window = period.window(month);
 
     // The source list, chosen by whether the loaded month can answer the window.
     //
@@ -1107,7 +1914,12 @@ class TransactionProvider extends ChangeNotifier {
         loaded != null &&
         loaded.year == anchorMonth.year &&
         loaded.month == anchorMonth.month;
-    final canUseLoaded = period == BudgetPeriod.month && loadedIsAnchor;
+    final canUseLoaded =
+        _calendar == CivilCalendar.ad &&
+        period == BudgetPeriod.month &&
+        loadedIsAnchor &&
+        window.start == anchorMonth &&
+        window.end == DateTime(month.year, month.month + 1);
 
     // Falls back to the loaded month when the wide cache has not been read, so
     // an index is still produced rather than nothing. It will be incomplete for
@@ -1119,11 +1931,11 @@ class TransactionProvider extends ChangeNotifier {
             localParticipantIdFor: _localParticipantFor,
           );
 
-    var total = 0.0;
-    final byCategory = <String, double>{};
-    final byJourney = <String, double>{};
+    var total = 0;
+    final byCategory = <String, int>{};
+    final byJourney = <String, int>{};
 
-    for (final t in source) {
+    for (final t in transactionsInCurrency(source, unit)) {
       if (!t.isExpense) continue;
       // A trashed record is never spending. The storage layer already filters
       // these out and `myLedger` filters them again, so this line cannot be
@@ -1131,7 +1943,7 @@ class TransactionProvider extends ChangeNotifier {
       // correct as the writes that maintain it. If one write path ever forgets to
       // drop a trashed row, this is what stops a deleted expense being counted
       // against a yearly budget. A month-scoped test would never reach it.
-      if (t.isDeleted) continue;
+      if (t.isDeleted || t.isArchived) continue;
       // The shared-trip rule, applied here and nowhere else. Another
       // participant's trip expense is excluded from BOTH pools: it is not my
       // spending, and it is not the trip's cost either — the trip's costs are
@@ -1144,7 +1956,7 @@ class TransactionProvider extends ChangeNotifier {
         continue;
       }
 
-      total += t.amount;
+      total += t.amountInMinorUnits;
       // Keyed by the category's META id, not the enum name.
       //
       // The enum name put every custom category under "other", because they all
@@ -1154,19 +1966,24 @@ class TransactionProvider extends ChangeNotifier {
       // the spending breakdown uses, so a slice and a budget are the same thing.
       final expense = t as Expense;
       final key = expense.categoryMeta.id;
-      byCategory[key] = (byCategory[key] ?? 0) + expense.amount;
+      byCategory[key] = (byCategory[key] ?? 0) + expense.amountInMinorUnits;
       final journeyId = t.journeyId;
       if (journeyId != null) {
-        byJourney[journeyId] = (byJourney[journeyId] ?? 0) + t.amount;
+        byJourney[journeyId] =
+            (byJourney[journeyId] ?? 0) + t.amountInMinorUnits;
       }
     }
 
     return BudgetSpendIndex(
       period: period,
       anchorMonth: DateTime(month.year, month.month),
-      total: total,
-      byCategory: Map.unmodifiable(byCategory),
-      byJourney: Map.unmodifiable(byJourney),
+      total: unit.fromMinorUnits(total),
+      byCategory: Map.unmodifiable(
+        byCategory.map((k, v) => MapEntry(k, unit.fromMinorUnits(v))),
+      ),
+      byJourney: Map.unmodifiable(
+        byJourney.map((k, v) => MapEntry(k, unit.fromMinorUnits(v))),
+      ),
     );
   }
 
@@ -1189,91 +2006,100 @@ class TransactionProvider extends ChangeNotifier {
 
   /// Total income recorded under [category], which is an income category id
   /// such as `salary` (see `IncomeCategory`).
-  double getIncomeByCategory(String category) {
-    return myLedger
-        .whereType<Income>()
-        .where((t) => t.category == category)
-        .fold(0.0, (sum, t) => sum + t.amount);
-  }
+  double getIncomeByCategory(String category) => sumTransactionAmounts(
+    myLedger.whereType<Income>().where((t) => t.category == category),
+    currency,
+  );
 
   List<MapEntry<ExpenseCategory, double>> getSpendingBreakdown() {
-    Map<ExpenseCategory, double> spending = {};
-
-    // [myLedger], not [_transactions]: this is a CHART, and a donut slice sized by
-    // another participant's trip spending is a slice of my spending that is not.
-    for (var t in myLedger.where((t) => t.isExpense)) {
-      final expense = t as Expense;
-      spending[expense.category] = (spending[expense.category] ?? 0) + t.amount;
-    }
-
-    final entries = spending.entries.where((entry) => entry.value > 0).toList();
-    entries.sort((a, b) => b.value.compareTo(a.value));
-    return entries;
-  }
-
-  /// Expense breakdown resolved to real, distinct slices, largest first.
-  ///
-  /// `ExpenseCategory.other` rows can each carry their own custom name
-  /// ("Coffee", "Groceries"), so they are deliberately NOT merged into one
-  /// bucket: a breakdown keyed by the enum alone summed them together and
-  /// labelled the slice with whichever name happened to sort first, which made
-  /// the chart disagree with the transaction tiles. Rows under `.other` with no
-  /// custom name still share the single literal "Other" slice, because that is
-  /// genuinely what they are.
-  ///
-  /// [getSpendingBreakdown] remains available as the category-level roll-up.
-  List<CategorySlice> getSpendingBreakdownSlices() {
-    final slices = <String, CategorySlice>{};
-
-    for (final t in _viewTransactions.whereType<Expense>()) {
-      if (!t.amount.isFinite || t.amount <= 0) continue;
-      // `metaFor` gives every custom name its own `custom:<name>` id, so
-      // distinct names stay distinct slices.
-      final meta = t.categoryMeta;
-      final existing = slices[meta.id];
-      slices[meta.id] = CategorySlice(
-        meta: meta,
-        amount: (existing?.amount ?? 0) + t.amount,
+    final spending = <ExpenseCategory, int>{};
+    for (final expense in myLedgerForCurrency().whereType<Expense>()) {
+      spending.update(
+        expense.category,
+        (units) => units + expense.amountInMinorUnits,
+        ifAbsent: () => expense.amountInMinorUnits,
       );
     }
-
-    final result = slices.values.toList()
-      ..sort((a, b) => b.amount.compareTo(a.amount));
-    return List.unmodifiable(result);
+    return _sortedAmounts(spending);
   }
 
-  /// Income totals keyed by income category id (`salary`, `freelance`, …), so
-  /// callers can look the key straight back up via
-  /// [CategoryRegistry.metaForIncome]. Sorted largest first.
-  List<MapEntry<String, double>> getIncomeBreakdown() {
-    Map<String, double> income = {};
-
-    for (var t in _viewTransactions.whereType<Income>()) {
-      income[t.category] = (income[t.category] ?? 0) + t.amount;
+  /// Expense breakdown resolved to distinct categories, largest first.
+  List<CategorySlice> getSpendingBreakdownSlices() {
+    final totals = <String, ({CategoryMeta meta, int units})>{};
+    for (final expense in transactionsInCurrency(
+      _viewTransactions,
+      currency,
+    ).whereType<Expense>()) {
+      if (expense.amountInMinorUnits <= 0) continue;
+      final meta = expense.categoryMeta;
+      final units = (totals[meta.id]?.units ?? 0) + expense.amountInMinorUnits;
+      totals[meta.id] = (meta: meta, units: units);
     }
+    final sorted = totals.values.toList()
+      ..sort((a, b) => b.units.compareTo(a.units));
+    return List.unmodifiable([
+      for (final item in sorted)
+        CategorySlice(
+          meta: item.meta,
+          amount: currency.fromMinorUnits(item.units),
+        ),
+    ]);
+  }
 
-    final entries = income.entries.where((entry) => entry.value > 0).toList();
-    entries.sort((a, b) => b.value.compareTo(a.value));
-    return entries;
+  /// Income totals keyed by category ID, largest first.
+  List<MapEntry<String, double>> getIncomeBreakdown() {
+    final income = <String, int>{};
+    for (final entry in transactionsInCurrency(
+      _viewTransactions,
+      currency,
+    ).whereType<Income>()) {
+      income.update(
+        entry.category,
+        (units) => units + entry.amountInMinorUnits,
+        ifAbsent: () => entry.amountInMinorUnits,
+      );
+    }
+    return _sortedAmounts(income);
+  }
+
+  List<MapEntry<T, double>> _sortedAmounts<T>(Map<T, int> amounts) {
+    final entries = amounts.entries.where((entry) => entry.value > 0).toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return [
+      for (final entry in entries)
+        MapEntry(entry.key, currency.fromMinorUnits(entry.value)),
+    ];
   }
 
   /// Spending per day across the current view.
   ///
-  /// For a whole month that is the month's spending over its length. For a
-  /// selected day it is simply that day's spending, because dividing one day's
-  /// spend by 30 would be meaningless.
+  /// For a whole month that is the month's spending over its length. A current
+  /// month is only partly lived, so it divides by TODAY's day-of-month instead
+  /// of the full length — November on the 10th answers "about how much a day",
+  /// not "how much a day will it have been by the 30th". A selected day is
+  /// simply that day's spending, because dividing one day's spend by 30 would be
+  /// meaningless.
   double getAverageDailySpending() {
     final day = _selectedDay;
     if (day != null) return getSpendingByCategory();
 
-    if (_currentMonth == null) return 0;
-    final daysInMonth = DateTime(
-      _currentMonth!.year,
-      _currentMonth!.month + 1,
-      0,
-    ).day;
+    final month = _currentMonth;
+    if (month == null) return 0;
 
-    return getSpendingByCategory() / daysInMonth;
+    final now = clock.now();
+    return averageDailySpendingForMonth(getSpendingByCategory(), month, now);
+  }
+
+  static double averageDailySpendingForMonth(
+    double expenses,
+    DateTime month,
+    DateTime now,
+  ) {
+    final window = CivilCalendar.display.window(month);
+    final divisor = CivilCalendar.display.sameMonth(month, now)
+        ? daysBetween(window.start, now) + 1
+        : daysBetween(window.start, window.end);
+    return expenses / divisor;
   }
 
   /// Transactions between [startDate] and [endDate], both inclusive.
@@ -1301,7 +2127,8 @@ class TransactionProvider extends ChangeNotifier {
   /// second copy of the arithmetic. A chevron that pages back past it lands on a
   /// month the user then cannot record anything in, which is a dead end rather
   /// than a boundary.
-  DateTime get earliestMonth => AppDateWindow.monthFloor(DateTime.now());
+  DateTime get earliestMonth =>
+      _calendar.addMonths(latestMonth, -12 * AppDateWindow.yearsBack);
 
   /// The latest month the view can reach: the current one.
   ///
@@ -1309,44 +2136,56 @@ class TransactionProvider extends ChangeNotifier {
   /// unbounded, so holding the chevron walked the calendar forward without end
   /// and the header would eventually read a year nobody is budgeting for. The
   /// month formatting was never wrong; the navigation had no wall.
-  DateTime get latestMonth => AppDateWindow.monthCeiling(DateTime.now());
+  DateTime get latestMonth => _calendar.window(clock.now()).start;
 
   /// Whether there is a month before the one on screen.
   bool get canGoToPreviousMonth {
     final month = _currentMonth;
     if (month == null) return false;
-    return DateTime(month.year, month.month).isAfter(earliestMonth);
+    return month.isAfter(earliestMonth);
   }
 
   /// Whether there is a month after the one on screen.
   bool get canGoToNextMonth {
     final month = _currentMonth;
     if (month == null) return false;
-    return DateTime(month.year, month.month).isBefore(latestMonth);
+    return month.isBefore(latestMonth);
   }
 
   Future<void> previousMonth() async {
     final month = _currentMonth;
     if (month == null) return;
     if (!canGoToPreviousMonth) return;
-    final previous = DateTime(month.year, month.month - 1);
-    await loadTransactionsForMonth(previous.year, previous.month);
+    await loadMonthContaining(_calendar.addMonths(month, -1));
   }
 
   Future<void> nextMonth() async {
     final month = _currentMonth;
     if (month == null) return;
     if (!canGoToNextMonth) return;
-    final next = DateTime(month.year, month.month + 1);
-    await loadTransactionsForMonth(next.year, next.month);
+    await loadMonthContaining(_calendar.addMonths(month, 1));
   }
 
   Future<void> goToCurrentMonth() async {
     final now = DateTime.now();
-    await loadTransactionsForMonth(now.year, now.month);
+    await loadMonthContaining(now);
   }
 
   double getTotalSpending() {
     return getSpendingByCategory();
   }
+}
+
+/// The ledger's reading order, Newest FIRST.
+///
+/// THE ONE DEFINITION of how rows line up, extracted here because it is a rule
+/// and not an implementation detail: within a day group the rows sort by the
+/// FULL timestamp, so a 14:30 expense sits above a 9:15 one — which is only
+/// possible at all while the stored row keeps its own hour, and silently wrong
+/// the moment anything truncates to midnight. A day group sorted by anything
+/// other than the stored moment is a ledger that lies about what came first.
+///
+/// Pure: sorts a copy, never the ledger itself.
+List<Transaction> transactionsNewestFirst(Iterable<Transaction> source) {
+  return [...source]..sort((a, b) => b.date.compareTo(a.date));
 }

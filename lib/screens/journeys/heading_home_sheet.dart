@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/checklist_provider.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
+import 'package:daily_companion/providers/location_provider.dart';
 import 'package:daily_companion/theme/app_theme.dart';
 
 /// "Heading home?" — the end of a trip.
@@ -48,6 +49,7 @@ class _HeadingHomeSheetState extends State<HeadingHomeSheet> {
   /// control, so nobody wonders why they cannot continue.
   bool _overrideUnticked = false;
   bool _ending = false;
+  bool _startReturn = false;
 
   @override
   Widget build(BuildContext context) {
@@ -55,6 +57,13 @@ class _HeadingHomeSheetState extends State<HeadingHomeSheet> {
     final scheme = theme.colorScheme;
     final checklists = context.watch<ChecklistProvider>();
     final journey = widget.journey;
+    Location? home;
+    for (final place in context.watch<LocationProvider>().locations) {
+      if (place.name.trim().toLowerCase() == 'home' || place.icon == 'home') {
+        home = place;
+        break;
+      }
+    }
 
     final owned = checklists.getChecklistsForJourney(journey.id);
     final items = [
@@ -85,23 +94,21 @@ class _HeadingHomeSheetState extends State<HeadingHomeSheet> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('Heading home?', style: theme.textTheme.headlineSmall),
-            const SizedBox(height: AppSpacing.xxs),
-            Text(
-              _subtitle(journey, packed, total),
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
+            if (total > 0) ...[
+              const SizedBox(height: AppSpacing.xxs),
+              Text(
+                'Pack $packed/$total',
+                key: const ValueKey('heading-home-pack'),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
-            ),
+            ],
             const SizedBox(height: AppSpacing.md),
 
-            // The list, not a count. A reminder of what to look for is only a
-            // reminder if it says what to look for.
-            if (total == 0)
-              const _InlineNote(
-                icon: Icons.backpack_outlined,
-                text: 'Nothing was packed for this trip.',
-              )
-            else
+            // The list, not just the count. A reminder of what to look for is
+            // only a reminder if it says what to look for.
+            if (total > 0)
               ConstrainedBox(
                 constraints: BoxConstraints(
                   maxHeight: MediaQuery.sizeOf(context).height * 0.4,
@@ -141,6 +148,15 @@ class _HeadingHomeSheetState extends State<HeadingHomeSheet> {
                 ),
               ),
 
+            if (home != null) ...[
+              const SizedBox(height: AppSpacing.xs),
+              SwitchListTile(
+                value: _startReturn,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Start the return trip home'),
+                onChanged: (value) => setState(() => _startReturn = value),
+              ),
+            ],
             const SizedBox(height: AppSpacing.md),
             Row(
               children: [
@@ -172,29 +188,52 @@ class _HeadingHomeSheetState extends State<HeadingHomeSheet> {
     );
   }
 
-  String _subtitle(Journey journey, int packed, int total) {
-    final duration = journey.isRunning
-        ? '${journey.durationText} so far'
-        : journey.durationText;
-    if (total == 0) {
-      return '${journey.title} · $duration';
-    }
-    return '${journey.title} · $duration · $packed of $total packed';
-  }
-
   Future<void> _end(BuildContext context) async {
     setState(() => _ending = true);
     final journeys = context.read<JourneyProvider>();
+    final places = context.read<LocationProvider>().locations;
     final navigator = Navigator.of(context);
     final messenger = ScaffoldMessenger.of(context);
 
+    Location? home;
+    for (final place in places) {
+      if (place.name.trim().toLowerCase() == 'home' || place.icon == 'home') {
+        home = place;
+        break;
+      }
+    }
+    final shouldReturn = _startReturn && home != null;
+
     await journeys.completeJourney(widget.journey.id);
+    if (!mounted) return;
+
+    Journey? returnTrip;
+    if (shouldReturn) {
+      returnTrip = await journeys.startJourney(
+        origin: widget.journey.destination,
+        destination: home.name,
+        kind: JourneyKind.journey,
+        isSolo: widget.journey.isSolo,
+      );
+      final destinationStop = returnTrip.sortedStops.last;
+      await journeys.updateStop(
+        returnTrip.id,
+        destinationStop.id,
+        latitude: home.latitude,
+        longitude: home.longitude,
+        locationId: home.id,
+      );
+    }
     if (!mounted) return;
 
     navigator.pop(true);
     messenger.showSnackBar(
       SnackBar(
-        content: Text('${widget.journey.title} is in the log.'),
+        content: Text(
+          returnTrip == null
+              ? '${widget.journey.title} is in the log.'
+              : 'Heading home. The return trip is running.',
+        ),
         behavior: SnackBarBehavior.floating,
       ),
     );
@@ -221,32 +260,6 @@ class _OverrideRow extends StatelessWidget {
           ),
         ),
         TextButton(onPressed: onOverride, child: const Text('End anyway')),
-      ],
-    );
-  }
-}
-
-class _InlineNote extends StatelessWidget {
-  const _InlineNote({required this.icon, required this.text});
-
-  final IconData icon;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Row(
-      children: [
-        Icon(icon, size: 18, color: theme.colorScheme.onSurfaceVariant),
-        const SizedBox(width: AppSpacing.sm),
-        Expanded(
-          child: Text(
-            text,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ),
       ],
     );
   }

@@ -50,12 +50,15 @@ void main() {
     // 28 include several browns in the same narrow luminance band. So the registry
     // hex is the category's IDENTITY and the drawn colour is resolved per surface.
     //
-    // Asserted against TBRN's page, its RAISED card and its dark background —
-    // including `darkSurface`, which is the surface charts, legends and category
-    // chips actually draw on and which the old assertion missed.
-    test('every category colour clears 3:1 on every TBRN surface', () {
+    // Asserted against Solitude's page, its RAISED card and its dark
+    // background — including `darkSurface`, which is the surface charts, legends
+    // and category chips actually draw on and which the old assertion missed.
+    test('every category colour clears 3:1 on every Solitude surface', () {
       final tooLow = <String>[];
-      for (final spec in [AppPalettes.tbrnLight, AppPalettes.tbrnDark]) {
+      for (final spec in [
+        AppPalettes.solitudeLight,
+        AppPalettes.solitudeDark,
+      ]) {
         for (final surface in {
           'page': spec.background,
           'raised': spec.surfaceLow,
@@ -174,15 +177,17 @@ void main() {
       expect(_colourDistance(page, raised), greaterThan(6));
     });
 
-    test('the raised card stays inside the warm palette', () {
-      final scheme = AppTheme.light().colorScheme;
+    test('the raised card stays inside the cold palette', () {
+      // The DEFAULT light theme is Generic (warm), so state Solitude explicitly:
+      // this test is about the cold family's page and raised card.
+      final scheme = AppTheme.lightFor(AppPalette.solitude).colorScheme;
       final raised = AppSurfaces.specFor(AppSurfaceTier.raised, scheme).color;
+      final page = scheme.surface;
 
-      // It used to be Colors.white, which is off-palette next to a cream page
-      // and reads as clinical rather than warm.
-      expect(raised, isNot(const Color(0xFFFFFFFF)));
-      // Warm means at least as much red as blue.
-      expect(raised.r, greaterThanOrEqualTo(raised.b));
+      // Solitude is cold: at least as much blue as red on both the page and the
+      // raised card, so neither drifts toward a warm cream.
+      expect(raised.b, greaterThanOrEqualTo(raised.r));
+      expect(page.b, greaterThan(page.r));
     });
 
     test('the dark surface ladder has steps too', () {
@@ -261,15 +266,14 @@ void main() {
         greaterThan(text.bodySmall!.fontSize!),
       );
 
-      // And weight contrast, so the eye has something to land on.
-      expect(
-        text.displayMedium!.fontWeight!.value,
-        greaterThan(text.titleMedium!.fontWeight!.value),
-      );
-      expect(
-        text.titleMedium!.fontWeight!.value,
-        greaterThan(text.bodySmall!.fontWeight!.value),
-      );
+      // And weight contrast, so the eye has something to land on. In v3 the
+      // variable weight rides FontVariation (the static consts only exist in
+      // hundred steps), so the contrast is read off the axes.
+      double wghtOf(TextStyle? style) =>
+          style?.fontVariations?.firstWhere((v) => v.axis == 'wght').value ??
+          400;
+      expect(wghtOf(text.displayMedium), greaterThan(wghtOf(text.titleMedium)));
+      expect(wghtOf(text.titleMedium), greaterThan(wghtOf(text.bodySmall)));
     });
 
     test('every style states its own size, in both brightnesses', () {
@@ -384,7 +388,7 @@ void main() {
     ///
     /// `.withValues(...)` and `AppCategorySurfaces.on(...)` are both fine — one
     /// is a different surface, the other is the resolver. A bare read is a tint
-    /// tuned for TBRN's cream and painted on whichever palette is active.
+    /// tuned for the original cream page and painted on whichever palette is active.
     final rawRead = RegExp(r'meta\.color(?!\w)');
 
     test('no screen or widget reads meta.color directly', () {
@@ -418,7 +422,7 @@ void main() {
 
     test('every palette keeps every tint legible on every surface it is drawn on', () {
       // The property the resolver exists to provide, asserted per palette and
-      // per surface rather than on TBRN alone. Travel and Snacks were 2.20:1
+      // per surface rather than on one palette alone. Travel and Snacks were 2.20:1
       // and 1.86:1 on Gruvbox's raised card before the call sites were fixed.
       const minimum = 3.0;
       final tooLow = <String>[];
@@ -426,7 +430,7 @@ void main() {
       for (final entry in _matrix()) {
         final scheme = entry.theme.colorScheme;
         // The page is the SCAFFOLD's background, not `scheme.surface` — they
-        // are different tokens and equal in only one of the six specs.
+        // are different tokens and equal in only one of the shipped specs.
         final page = entry.theme.scaffoldBackgroundColor;
         final metas = _everyCategoryColour().toList();
         final surfaces = <String, Color>{
@@ -459,8 +463,11 @@ void main() {
     test('a resolved tint is never the surface it is drawn on', () {
       for (final entry in _matrix()) {
         final scheme = entry.theme.colorScheme;
-        for (final surface in AppCategorySurfaces.forScheme(scheme)) {
-          final drawn = AppCategoryColour.allBuiltInOn(surface.$2);
+        for (final surface in AppCategorySurfaces.forTheme(entry.theme)) {
+          final drawn = AppCategoryColour.allBuiltInOn(
+            surface.$2,
+            scheme: scheme,
+          );
           for (final e in drawn.entries) {
             expect(
               e.value,

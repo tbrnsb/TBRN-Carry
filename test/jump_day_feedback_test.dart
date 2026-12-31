@@ -11,7 +11,6 @@ import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/screens/transactions/transactions_screen.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
-import 'package:daily_companion/widgets/chart_pager.dart';
 
 import 'test_viewports.dart';
 import 'visual_smoke_test.dart' show initTestStorage;
@@ -72,7 +71,7 @@ Future<TransactionProvider> pumpSpend(
 /// Opens the jump-to-day sheet.
 Future<void> openDayPicker(WidgetTester tester) async {
   // The month header is the tappable affordance, by design.
-  await tester.tap(find.byIcon(Icons.calendar_today_rounded).first);
+  await tester.tap(find.byKey(const ValueKey('month-label')));
   await settleUi(tester);
 }
 
@@ -300,7 +299,16 @@ void main() {
       usePhoneLayout(tester, const Size(412, 2600));
       final provider = await pumpSpend(tester);
 
-      final pager = find.byType(ChartPager);
+      // The charts live behind Insights; open that view, then choose the time
+      // series so the pager is on stage.
+      await tester.tap(find.byKey(const ValueKey('transactions-insights')));
+      await settleUi(tester);
+      await tester.tap(
+        find.byKey(const ValueKey('transaction-chart-tab-when')),
+      );
+      await settleUi(tester);
+
+      final pager = find.byKey(const ValueKey('graphs-page-box'));
       expect(pager, findsOneWidget);
       final before = tester.getSize(pager).height;
 
@@ -313,7 +321,7 @@ void main() {
       // tallest child and the page jumped on swipe. A day toggle must not change
       // it, or the screen moves under the user's thumb.
       expect(
-        tester.getSize(find.byType(ChartPager)).height,
+        tester.getSize(find.byKey(const ValueKey('graphs-page-box'))).height,
         closeTo(before, 0.5),
       );
     });

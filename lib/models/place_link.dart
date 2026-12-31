@@ -36,6 +36,42 @@ class PlaceIcons {
     'camp': Icons.cabin_rounded,
     'star': Icons.star_rounded,
     'flag': Icons.flag_rounded,
+    'home outline': Icons.home_outlined,
+    'cottage': Icons.cottage_rounded,
+    'house': Icons.house_outlined,
+    'apartment': Icons.apartment_rounded,
+    'office': Icons.business_rounded,
+    'work outline': Icons.work_outline_rounded,
+    'pin outline': Icons.location_on_outlined,
+    'flag outline': Icons.flag_outlined,
+    'star outline': Icons.star_outline_rounded,
+    'favorite': Icons.favorite_rounded,
+    'favorite outline': Icons.favorite_border_rounded,
+    'coffee': Icons.coffee_outlined,
+    'bakery': Icons.bakery_dining_outlined,
+    'dining': Icons.restaurant_menu_rounded,
+    'pizza': Icons.local_pizza_outlined,
+    'store': Icons.store_mall_directory_rounded,
+    'scooter': Icons.two_wheeler_rounded,
+    'bike': Icons.pedal_bike_rounded,
+    'bus': Icons.directions_bus_rounded,
+    'train station': Icons.train_outlined,
+    'parking': Icons.local_parking_rounded,
+    'charging': Icons.ev_station_rounded,
+    'university': Icons.school_outlined,
+    'library': Icons.local_library_outlined,
+    'museum': Icons.museum_outlined,
+    'temple': Icons.temple_hindu_rounded,
+    'monastery': Icons.temple_buddhist_rounded,
+    'cinema': Icons.movie_outlined,
+    'forest': Icons.forest_rounded,
+    'hills': Icons.landscape_outlined,
+    'garden': Icons.yard_outlined,
+    'lake': Icons.waves_rounded,
+    'tent': Icons.holiday_village_rounded,
+    'stadium': Icons.stadium_outlined,
+    'football': Icons.sports_soccer_rounded,
+    'clinic': Icons.medical_services_outlined,
   };
 
   /// The icon for [key], or a plain pin.
@@ -64,55 +100,128 @@ class PlaceLink {
   final String? name;
 }
 
-/// Reads a Google Maps link, or a bare coordinate pair.
-///
-/// Accepts the shapes a link actually comes in:
-///   https://www.google.com/maps/place/Phewa+Lake/@28.2096,83.9856,17z
-///   https://maps.google.com/?q=28.2096,83.9856
-///   https://www.google.com/maps/search/?api=1&query=28.2096,83.9856
-///   geo:28.2096,83.9856
-///   28.2096, 83.9856
-///
-/// Rather than pattern-match every URL shape, this looks for the first
-/// decimal pair in the string and then range-checks it, so an unfamiliar
-/// variant still works. A pair that is out of range is rejected rather than
-/// saved, because a silently wrong coordinate puts a checkpoint in the sea.
+/// Parse offline first. A Maps URL can contain both the camera centre and a
+/// pin a few streets away. Only use the camera as a last resort.
 class PlaceLinkParser {
   PlaceLinkParser._();
 
-  static final RegExp _pair = RegExp(
-    r'(-?\d{1,3}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)',
+  static const _number = r'(-?\d{1,3}(?:\.\d+)?)';
+  static final _pair = RegExp(
+    '^$_number\\s*,\\s*$_number'
+    r'(?:\s*\((.+)\))?$',
+  );
+  static final _camera = RegExp(
+    '@$_number,$_number'
+    r'(?=,|/|$)',
+  );
+  static final _pin = RegExp(
+    '!3d$_number!4d$_number'
+    r'(?=!|/|$)',
+  );
+  static final _waypoint = RegExp(
+    '!2d$_number!3d$_number'
+    r'(?=!|/|$)',
   );
 
-  /// Parses [input], or returns null if it holds no usable coordinate.
+  static PlaceLink? _coordinate(
+    Match match,
+    String? label, {
+    bool reverse = false,
+  }) {
+    final lat = double.parse(match[reverse ? 2 : 1]!);
+    final lng = double.parse(match[reverse ? 1 : 2]!);
+    if (lat.abs() > 90 || lng.abs() > 180) return null;
+    final name = label?.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return PlaceLink(
+      latitude: lat,
+      longitude: lng,
+      name:
+          name == null ||
+              name.isEmpty ||
+              _pair.hasMatch(name) ||
+              name.startsWith('@') ||
+              name.startsWith('data=')
+          ? null
+          : name,
+    );
+  }
+
+  /// Accept shared text with a URL on its own line and URLs without a scheme.
+  static Uri? uri(String input) {
+    final raw = input.trim();
+    if (raw.isEmpty || raw.length > 8192) return null;
+    if (raw.startsWith('geo:')) return Uri.tryParse(raw);
+    final link = RegExp(
+      r'https?://[^\s]+',
+      caseSensitive: false,
+    ).firstMatch(raw);
+    return Uri.tryParse(link?[0] ?? 'https://$raw');
+  }
+
   static PlaceLink? parse(String input) {
-    final trimmed = input.trim();
-    if (trimmed.isEmpty) return null;
-
-    // A URL's path can carry a place name before the coordinates. It is
-    // decoration here — the coordinates are what matter — so only a
-    // coordinates-looking segment is considered, and only when there is exactly
-    // one such segment, which keeps a URL with two points from being guessed at.
-    final match = _pair.firstMatch(trimmed);
-    if (match == null) return null;
-
-    final latitude = double.tryParse(match.group(1)!);
-    final longitude = double.tryParse(match.group(2)!);
-    if (latitude == null || longitude == null) return null;
-
-    if (latitude < -90 || latitude > 90) return null;
-    if (longitude < -180 || longitude > 180) return null;
-
-    return PlaceLink(latitude: latitude, longitude: longitude);
+    final raw = input.trim();
+    if (raw.isEmpty || raw.length > 8192) return null;
+    final bare = _pair.firstMatch(raw);
+    if (bare != null) return _coordinate(bare, bare[3]);
+    final url = uri(raw);
+    if (url == null) return null;
+    try {
+      final query = url.queryParameters;
+      for (final key in ['destination', 'daddr', 'query', 'q']) {
+        final pair = _pair.firstMatch(query[key]?.trim() ?? '');
+        if (pair != null) return _coordinate(pair, pair[3]);
+      }
+      if (url.scheme == 'geo') {
+        final pair = _pair.firstMatch(url.path.split(';').first);
+        // geo:0,0?q=Name is a text search without a pin.
+        if (pair == null || (url.path == '0,0' && query.containsKey('q'))) {
+          return null;
+        }
+        return _coordinate(pair, pair[3] ?? query['q']);
+      }
+      final segments = url.path
+          .split('/')
+          .map(Uri.decodeQueryComponent)
+          .toList();
+      final place = segments.indexWhere((s) => s == 'place' || s == 'search');
+      final label = place != -1 && place + 1 < segments.length
+          ? segments[place + 1]
+          : null;
+      final path = segments.join('/');
+      final data = '$path/${query['data'] ?? ''}';
+      final pin = _pin.allMatches(data).lastOrNull;
+      if (pin != null) return _coordinate(pin, label);
+      final waypoint = _waypoint.allMatches(data).lastOrNull;
+      if (waypoint != null) return _coordinate(waypoint, label);
+      if (label != null) {
+        final namedPair = _pair.firstMatch(label);
+        if (namedPair != null) return _coordinate(namedPair, namedPair[3]);
+      }
+      // Never treat a route's origin or centre as its destination.
+      final dir = segments.indexOf('dir');
+      if (dir >= 0) {
+        final stops = segments
+            .skip(dir + 1)
+            .takeWhile((s) => !s.startsWith('@') && !s.startsWith('data='))
+            .where((s) => s.isNotEmpty);
+        final end = _pair.firstMatch(stops.lastOrNull ?? '');
+        return end == null ? null : _coordinate(end, end[3]);
+      }
+      for (final key in ['ll', 'center']) {
+        final pair = _pair.firstMatch(query[key] ?? '');
+        if (pair != null) return _coordinate(pair, label ?? query['q']);
+      }
+      final camera = _camera.firstMatch(path);
+      return camera == null ? null : _coordinate(camera, label);
+    } on FormatException {
+      // Malformed URL escapes must leave the current form untouched.
+      return null;
+    }
   }
 
-  /// Whether [input] looks like something [parse] can read.
-  ///
-  /// Used to decide whether to show a "that link has no coordinates" message,
-  /// so the user is not left wondering why nothing happened.
-  static bool looksLikeALink(String input) {
-    final trimmed = input.trim();
-    if (trimmed.isEmpty) return false;
-    return trimmed.contains(RegExp(r'[0-9]\.[0-9]'));
-  }
+  static bool looksLikeALink(String input) =>
+      input.trim().startsWith(
+        RegExp(r'(?:https?://|geo:)', caseSensitive: false),
+      ) ||
+      input.contains(RegExp(r'[0-9]\.[0-9]'));
 }

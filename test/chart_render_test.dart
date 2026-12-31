@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:daily_companion/theme/app_theme.dart';
 import 'package:daily_companion/widgets/chart_pager.dart';
 import 'package:daily_companion/widgets/spend_trend_cards.dart';
-import 'package:daily_companion/widgets/spending_heatmap.dart';
+import 'package:daily_companion/widgets/heatmap_card.dart';
 
 import 'test_viewports.dart';
 
@@ -297,6 +297,104 @@ void main() {
     }
   });
 
+  group('the bar scale comes from the whole month, not the last row', () {
+    // THE BUG. The peak fold passed the day's maximum back as the accumulator
+    // instead of comparing it with the running one, so the scale was the LAST
+    // day's (or week's) maximum. November's 1,250 day was drawn against a 210
+    // ceiling and clipped at the top of the frame.
+    final nov = DateTime(2026, 11);
+
+    testWidgets('daily scales to the biggest day anywhere in the month', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      await tester.pumpWidget(
+        _host(
+          DailyTotalsChart(
+            days: [
+              DayTotal(
+                date: DateTime(nov.year, nov.month, 2),
+                income: 100,
+                expenses: 1250,
+              ),
+              DayTotal(
+                date: DateTime(nov.year, nov.month, 3),
+                income: 150,
+                expenses: 210,
+              ),
+            ],
+            currencySymbol: 'Rs. ',
+          ),
+          surface,
+        ),
+      );
+      await settleUi(tester);
+
+      expect(find.text('Rs. 1,250'), findsOneWidget);
+      final chart = tester.widget<BarChart>(find.byType(BarChart));
+      expect(chart.data.maxY, closeTo(1250 * 1.15, 0.01));
+    });
+
+    testWidgets(
+      'weekly bars and labels include every expense in the same week',
+      (tester) async {
+        usePhoneLayout(tester, TestViewports.phonePortrait);
+        await tester.pumpWidget(
+          _host(
+            WeeklyTotalsChart(
+              days: [
+                DayTotal(date: DateTime(2026, 11, 2), income: 0, expenses: 400),
+                DayTotal(date: DateTime(2026, 11, 6), income: 0, expenses: 600),
+                DayTotal(date: DateTime(2026, 11, 9), income: 0, expenses: 700),
+              ],
+              currencySymbol: 'Rs. ',
+            ),
+            surface,
+          ),
+        );
+        await settleUi(tester);
+        expect(find.text('Heaviest Rs. 1,000'), findsOneWidget);
+        expect(find.text('Quietest Rs. 700'), findsOneWidget);
+        final bars = tester
+            .widget<BarChart>(find.byType(BarChart))
+            .data
+            .barGroups;
+        expect(bars.first.barRods.single.toY, 1000);
+        expect(bars.last.barRods.single.toY, 700);
+      },
+    );
+
+    testWidgets('weekly scales to the biggest week, not the last one', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      await tester.pumpWidget(
+        _host(
+          WeeklyTotalsChart(
+            days: [
+              DayTotal(
+                date: DateTime(nov.year, nov.month, 2),
+                income: 100,
+                expenses: 1250,
+              ),
+              DayTotal(
+                date: DateTime(nov.year, nov.month, 9),
+                income: 150,
+                expenses: 210,
+              ),
+            ],
+            currencySymbol: 'Rs. ',
+          ),
+          surface,
+        ),
+      );
+      await settleUi(tester);
+
+      final chart = tester.widget<BarChart>(find.byType(BarChart));
+      expect(chart.data.maxY, closeTo(1250 * 1.15, 0.01));
+    });
+  });
+
   group('the running balance chart actually paints', () {
     // THE BUG. A month whose only recorded day is the 2nd gives the line ONE
     // spot. `isCurved: true` cannot interpolate a single point, so no path is
@@ -315,6 +413,15 @@ void main() {
       );
       await settleUi(tester);
 
+      final spots = tester
+          .widget<LineChart>(find.byType(LineChart))
+          .data
+          .lineBarsData
+          .single
+          .spots;
+      expect(find.text('Net change this month'), findsOneWidget);
+      expect(spots.map((point) => point.y), [0, 1023.25]);
+      expect(find.textContaining('Up Rs. 1,023'), findsOneWidget);
       final painted = await _paintedPixels(
         tester,
         tester.getRect(find.byType(LineChart)),
@@ -414,7 +521,7 @@ void main() {
 
       final chart = tester.getRect(find.byType(LineChart));
 
-      for (final label in ['1/8', '28/8']) {
+      for (final label in ['Start', '28/8']) {
         final found = find.text(label);
         expect(found, findsOneWidget, reason: '$label is missing');
         final rect = tester.getRect(found);
@@ -448,8 +555,12 @@ void main() {
 /// finders name the page widget itself, so the rect is the content's rect.
 List<(Widget, Finder Function())> _pagerPages() => [
   (
-    SpendingHeatmap(days: _busyMonth(), currencySymbol: 'Rs. '),
-    () => find.byType(SpendingHeatmap),
+    // The production host: flat on the page, exactly as the screen draws it.
+    SizedBox(
+      width: double.infinity,
+      child: HeatmapCard(days: _busyMonth(), currencySymbol: 'Rs. '),
+    ),
+    () => find.byType(HeatmapCard),
   ),
   (
     DailyTotalsChart(days: _busyMonth(), currencySymbol: 'Rs. '),
@@ -475,10 +586,12 @@ List<DayTotal> _busyMonth() => [
 ];
 
 void centeringTests() {
-  group('every chart page sits centred in the pager box', () {
-    // THE BUG. One 280-pixel box holds pages that measure 214 to 266, hung from
-    // its top edge, so the short ones showed a band of empty card underneath and
-    // read as "too high" in a card with room to spare.
+  group('every chart page starts at the top of the pager box', () {
+    // THE BUG. The pages used to be centred in a box taller than they needed,
+    // so the first page opened with a band of blank page above its heading --
+    // the reported "empty space above the first chart". Every page now begins
+    // its own heading on the box's first line, so swiping never shifts the
+    // reading down and up.
     for (final (page, label) in <(int, String)>[
       (0, 'Heatmap'),
       (1, 'Daily'),
@@ -489,7 +602,7 @@ void centeringTests() {
         TestViewports.phonePortrait,
         TestViewports.phoneSmall,
       ]) {
-        testWidgets('${page + 1} $label is centred at $viewport', (
+        testWidgets('${page + 1} $label starts at the top at $viewport', (
           tester,
         ) async {
           usePhoneLayout(tester, viewport);
@@ -500,6 +613,7 @@ void centeringTests() {
               home: Scaffold(
                 body: SingleChildScrollView(
                   child: ChartPager(
+                    heights: const [600, 600, 600, 600],
                     pages: [for (final (page, _) in _pagerPages()) page],
                     labels: const ['Heatmap', 'Daily', 'Balance', 'Weekly'],
                   ),
@@ -522,25 +636,19 @@ void centeringTests() {
           final content = tester.getRect(_pagerPages()[page].$2());
 
           final above = content.top - box.top;
-          final below = box.bottom - content.bottom;
 
           expect(
-            (above - below).abs(),
-            lessThanOrEqualTo(1.0),
+            above,
+            lessThanOrEqualTo(0.5),
             reason:
-                'page ${page + 1} ($label) has $above above it and $below below',
+                'page ${page + 1} ($label) has $above of blank page above it',
           );
 
-          // The margin check above is `above == below`, which a page that FILLS
-          // the box satisfies for free -- and all four pages now fill it, because
-          // their plots are `Expanded` and absorb the slack rather than leaving
-          // it in one band underneath. That was the defect, and it is now fixed
-          // at the source.
-          //
-          // So this group is a REGRESSION GUARD rather than the primary check:
-          // if a page ever becomes content-sized again, its slack must land
-          // evenly above and below. The invariant that actually catches clipping
-          // is in `chart_text_overlap_test.dart`, which drives real text scales.
+          // The top check is the reported defect (blank space above the first
+          // page). The height check is the clipping guard: a page taller than
+          // its slot loses its own bottom edge, which is what a fixed box does
+          // when a chart outgrows it. `chart_text_overlap_test.dart` drives real
+          // text scales for the same invariant.
           expect(
             content.height,
             lessThanOrEqualTo(box.height + 0.5),

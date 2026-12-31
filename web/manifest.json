@@ -1,11 +1,11 @@
 {
-    "name": "flutter_application_1",
-    "short_name": "flutter_application_1",
+    "name": "TBRN Carry",
+    "short_name": "TBRN Carry",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "Track your spending, plan paydays and split trip costs with TBRN Carry.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/checklist_provider.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
+import 'package:daily_companion/providers/location_provider.dart';
 import 'package:daily_companion/screens/journeys/heading_home_sheet.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
@@ -39,6 +40,7 @@ void main() {
 
   late JourneyProvider journeys;
   late ChecklistProvider checklists;
+  late LocationProvider places;
   late Journey journey;
 
   /// Builds a running trip whose checklist holds [items].
@@ -46,13 +48,20 @@ void main() {
     await StorageService().clear();
     journeys = JourneyProvider();
     checklists = ChecklistProvider();
+    places = LocationProvider();
     await journeys.initialize();
     await checklists.initialize();
+    await places.initialize();
     addTearDown(journeys.dispose);
     addTearDown(checklists.dispose);
+    addTearDown(places.dispose);
+
+    await places.addLocation(
+      Location(name: 'Home', latitude: 1, longitude: 1, description: ''),
+    );
 
     journey = await journeys.startJourney(
-      destination: 'SmatErr',
+      destination: 'Riverside',
       origin: 'Home',
       items: items,
       checklists: checklists,
@@ -64,6 +73,7 @@ void main() {
       providers: [
         ChangeNotifierProvider<JourneyProvider>.value(value: journeys),
         ChangeNotifierProvider<ChecklistProvider>.value(value: checklists),
+        ChangeNotifierProvider<LocationProvider>.value(value: places),
       ],
       child: MaterialApp(
         debugShowCheckedModeBanner: false,
@@ -212,23 +222,37 @@ void main() {
       expect(stored.durationText, isNot('Just started'));
     });
 
-    testWidgets('the running duration is on screen while the trip is open', (
+    testWidgets('the sheet keeps its title, switch and two buttons', (
       tester,
     ) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
       await tester.pumpWidget(sheet());
       await settle(tester);
 
-      expect(find.textContaining('so far'), findsOneWidget);
-      expect(find.textContaining('of 3 packed'), findsOneWidget);
+      expect(find.text('Heading home?'), findsOneWidget);
+      expect(find.text('Start the return trip home'), findsOneWidget);
+      expect(find.text('Keep going'), findsOneWidget);
+      expect(find.text('End trip'), findsOneWidget);
+
+      // The subtitle, the switch explanation and the empty-pack note are
+      // gone; the pack state is the only summary left.
+      expect(find.textContaining('so far'), findsNothing);
+      expect(find.textContaining('of 3 packed'), findsNothing);
+      expect(
+        find.textContaining('Ends this trip and starts'),
+        findsNothing,
+        reason: 'the switch explains itself in its label',
+      );
+      expect(find.text('Nothing was packed for this trip.'), findsNothing);
+      expect(find.byKey(const ValueKey('heading-home-pack')), findsOneWidget);
     });
 
-    testWidgets('the count follows the ticks', (tester) async {
+    testWidgets('the pack line follows the ticks', (tester) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
       await tester.pumpWidget(sheet());
       await settle(tester);
 
-      expect(find.textContaining('0 of 3 packed'), findsOneWidget);
+      expect(find.text('Pack 0/3'), findsOneWidget);
 
       await tester.runAsync(() async {
         final item = checklists
@@ -240,8 +264,13 @@ void main() {
       });
       await settle(tester);
 
-      expect(find.textContaining('0 of 3 packed'), findsNothing);
-      expect(find.textContaining('1 of 3 packed'), findsOneWidget);
+      expect(find.text('Pack 0/3'), findsNothing);
+      expect(find.text('Pack 1/3'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('heading-home-pack')),
+        findsOneWidget,
+        reason: 'one pack line, not one per item',
+      );
     });
   });
 
@@ -250,12 +279,17 @@ void main() {
     // sheet must not block a trip that simply had no list.
     setUp(() => seed(const []));
 
-    testWidgets('it says so, and the trip can still be ended', (tester) async {
+    testWidgets('it shows no pack line and the trip can still be ended', (
+      tester,
+    ) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
       await tester.pumpWidget(sheet());
       await settle(tester);
 
-      expect(find.text('Nothing was packed for this trip.'), findsOneWidget);
+      // No checklist linked means no pack line at all; the old empty note is
+      // gone rather than replaced by a sentence about nothing.
+      expect(find.text('Nothing was packed for this trip.'), findsNothing);
+      expect(find.byKey(const ValueKey('heading-home-pack')), findsNothing);
       expect(find.text('End anyway'), findsNothing);
 
       final endButton = tester.widget<FilledButton>(

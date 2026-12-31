@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The ink button's fallback shape. The provider fills the child view with
+     the snapshot's primary; this rounded outline clips it. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#FFB5BBC0" />
+    <corners android:radius="22dp" />
+</shape>

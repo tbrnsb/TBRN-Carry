@@ -28,7 +28,7 @@ void main() {
       // per place, because a place you meant to be reminded of and a place you
       // happened to pin are not the same thing.
       final place = Location(
-        name: 'SmatErr',
+        name: 'Riverside',
         latitude: 27.7,
         longitude: 85.3,
         description: '',
@@ -57,7 +57,7 @@ void main() {
     test('the flag survives a save and reload, either way', () async {
       await StorageService().addLocation(
         Location(
-          name: 'SmatErr',
+          name: 'Riverside',
           latitude: 27.7,
           longitude: 85.3,
           description: '',
@@ -66,7 +66,7 @@ void main() {
       );
 
       final loaded = await StorageService().getAllLocations();
-      final place = loaded.firstWhere((l) => l.name == 'SmatErr');
+      final place = loaded.firstWhere((l) => l.name == 'Riverside');
 
       expect(place.notificationsEnabled, isFalse);
     });
@@ -170,7 +170,7 @@ void main() {
 
     test('a place inside its arrival radius is announced exactly once', () {
       final place = Location(
-        name: 'SmatErr',
+        name: 'Riverside',
         latitude: 27.7,
         longitude: 85.3,
         description: '',
@@ -223,12 +223,33 @@ void main() {
       expect(back.announce, isTrue);
     });
 
-    test('arrival is a wider radius than the geofence, on purpose', () {
-      // A 200m geofence flags "you have arrived" several streets early, which
-      // is wrong for the cluster prompts and worse still for telling someone
-      // they are somewhere they plainly are not.
-      expect(LocationProvider.arrivalRadiusMeters, greaterThan(200));
-      expect(LocationProvider.arrivalRadiusMeters, lessThanOrEqualTo(1000));
+    test('arrival uses the place notify distance, not a fixed radius', () {
+      final place = Location(
+        name: 'Office',
+        latitude: 27.7,
+        longitude: 85.3,
+        description: '',
+        radiusMeters: 50,
+      );
+
+      // ~111 m north of the place: outside a 50 m notify distance.
+      final outside = LocationProvider.shouldAnnounceArrival(
+        location: place,
+        latitude: 27.701,
+        longitude: 85.3,
+        alreadyAnnounced: false,
+      );
+      expect(outside.inside, isFalse);
+
+      final wider = place.copyWith(radiusMeters: 150);
+      final inside = LocationProvider.shouldAnnounceArrival(
+        location: wider,
+        latitude: 27.701,
+        longitude: 85.3,
+        alreadyAnnounced: false,
+      );
+      expect(inside.inside, isTrue);
+      expect(inside.announce, isTrue);
     });
   });
 
@@ -241,11 +262,11 @@ void main() {
         amount: 400,
         category: ExpenseCategory.travel,
         description: 'Taxi',
-        destinationLabel: 'SmatErr',
+        destinationLabel: 'Riverside',
         date: DateTime(2026, 3, 4),
       );
 
-      expect(expense.destinationLabel, 'SmatErr');
+      expect(expense.destinationLabel, 'Riverside');
       expect(
         expense.locationId,
         isNull,
@@ -259,12 +280,12 @@ void main() {
         amount: 1500,
         category: ExpenseCategory.travel,
         description: 'Bus',
-        destinationLabel: 'SmatErr',
+        destinationLabel: 'Riverside',
         date: DateTime(2026, 3, 4),
       );
 
       final restored = Expense.fromJson(expense.toJson());
-      expect(restored.destinationLabel, 'SmatErr');
+      expect(restored.destinationLabel, 'Riverside');
     });
 
     test('an expense without one reads back as null, not empty text', () {
@@ -299,7 +320,7 @@ void main() {
         amount: 400,
         category: ExpenseCategory.travel,
         description: 'Taxi',
-        destinationLabel: 'SmatErr',
+        destinationLabel: 'Riverside',
         date: DateTime(2026, 3, 4),
       );
 
@@ -313,7 +334,7 @@ void main() {
       expect(
         Expense.fromJson(expense.copyWith(destinationLabel: null).toJson())
             .destinationLabel,
-        'SmatErr',
+        'Riverside',
         reason:
             'copyWith keeps the old value unless told otherwise, as it does '
             'for every other field',
@@ -321,7 +342,7 @@ void main() {
     });
 
     test('two trips to different places keep different labels', () {
-      // This is what makes "what did getting to SmatErr cost" answerable: the
+      // This is what makes "what did getting to Riverside cost" answerable: the
       // travel expenses carrying one label add up to that trip.
       Expense fareTo(String place) => Expense(
         id: place,
@@ -332,13 +353,13 @@ void main() {
         date: DateTime(2026, 3, 4),
       );
 
-      final smatErr = [fareTo('SmatErr'), fareTo('SmatErr')];
+      final riverside = [fareTo('Riverside'), fareTo('Riverside')];
       final pokhara = [fareTo('Pokhara')];
 
       double totalFor(List<Expense> rows) =>
           rows.fold(0, (sum, e) => sum + e.amount);
 
-      expect(totalFor(smatErr), 800);
+      expect(totalFor(riverside), 800);
       expect(totalFor(pokhara), 400);
     });
   });
@@ -351,7 +372,7 @@ void main() {
 
     test('the start time is what was set, not when the row was written', () {
       final journey = Journey(
-        destination: 'SmatErr',
+        destination: 'Riverside',
         origin: 'Home',
         startTime: DateTime(2026, 3, 4, 6, 30),
       );
@@ -366,7 +387,7 @@ void main() {
 
     test('moving the start moves the duration with it', () {
       final journey = Journey(
-        destination: 'SmatErr',
+        destination: 'Riverside',
         origin: 'Home',
         startTime: DateTime(2026, 3, 4, 6, 0),
         endTime: DateTime(2026, 3, 4, 18, 0),

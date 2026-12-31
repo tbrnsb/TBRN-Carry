@@ -4,11 +4,13 @@ import 'package:provider/provider.dart';
 import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
 import 'package:daily_companion/providers/location_provider.dart';
+import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/services/place_launcher.dart';
 import 'package:daily_companion/theme/app_theme.dart';
 import 'package:daily_companion/utils/format.dart';
 
 import '../screens/journeys/journey_detail_screen.dart';
+import '../screens/journeys/journey_detail_sheets.dart';
 import '../screens/locations/location_detail_screen.dart';
 
 /// The place / journey / coordinates block of a transaction detail screen.
@@ -64,6 +66,12 @@ class TransactionLocationBlock extends StatelessWidget {
 
         if (transaction.journeyId != null)
           TransactionJourneyRow(journeyId: transaction.journeyId!),
+
+        if (transaction.journeyStopId != null)
+          TransactionLegRow(
+            journeyId: transaction.journeyId!,
+            stopId: transaction.journeyStopId!,
+          ),
 
         if (transaction.locationCapturedAt != null)
           TransactionDetailRow(
@@ -129,6 +137,52 @@ class TransactionJourneyRow extends StatelessWidget {
   }
 }
 
+/// Which leg of the trip the expense happened on, spelled the way the trip's
+/// route and its expense form spell it (see [journeyLegLabel]).
+///
+/// Shown only when the expense is actually pinned to a leg: an unassigned
+/// expense stays silent here, so an ordinary "was on a trip" expense never
+/// implies a leg it was never given.
+class TransactionLegRow extends StatelessWidget {
+  const TransactionLegRow({
+    super.key,
+    required this.journeyId,
+    required this.stopId,
+  });
+
+  final String journeyId;
+  final String stopId;
+
+  @override
+  Widget build(BuildContext context) {
+    final journey = context.read<JourneyProvider>().getJourneyById(journeyId);
+    // A dangling id — a trip deleted after the expense was logged — resolves to
+    // nothing, and showing an empty row would be worse than showing none.
+    if (journey == null) return const SizedBox.shrink();
+    return TransactionDetailRow(
+      icon: Icons.alt_route_rounded,
+      label: 'Leg',
+      value: journeyLegLabel(journey, stopId),
+      // Opens the leg's expense list — the one drill-in for "what did this
+      // leg cost", from the expense that was filed on it.
+      onTap: () async {
+        final provider = context.read<TransactionProvider>();
+        final live = await provider.getLiveTransactionsForJourney(journeyId);
+        if (!context.mounted) return;
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => JourneyLegScreen(
+              journey: journey,
+              stopId: stopId,
+              transactions: live.whereType<Expense>().toList(),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 /// One label/value line, optionally tappable, optionally with an action.
 class TransactionDetailRow extends StatelessWidget {
   const TransactionDetailRow({
@@ -139,6 +193,7 @@ class TransactionDetailRow extends StatelessWidget {
     this.iconColor,
     this.onTap,
     this.trailing,
+    this.semanticsLabel,
   });
 
   final IconData icon;
@@ -152,6 +207,11 @@ class TransactionDetailRow extends StatelessWidget {
   /// An action on the right of the row — for the one value the user can DO with
   /// rather than only read.
   final Widget? trailing;
+
+  /// What a screen reader says for the whole button, when "label, value" is not
+  /// the action. The category row opens "all Food transactions", not "Category,
+  /// Food", and the difference is the part a blind user cannot see.
+  final String? semanticsLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -221,10 +281,14 @@ class TransactionDetailRow extends StatelessWidget {
     // icon-sized target next to it is not what anyone aims at on a phone.
     return Semantics(
       button: true,
-      label: '$label, $value',
+      // A caller-supplied label is the WHOLE announcement: without this the
+      // row's own text is merged after it, and a screen reader reads the action
+      // and then the label and value it was meant to replace.
+      excludeSemantics: semanticsLabel != null,
+      label: semanticsLabel ?? '$label, $value',
       child: InkWell(
         onTap: onTap,
-        borderRadius: AppRadii.smallRadius,
+        borderRadius: AppRadii.controlRadius,
         child: row,
       ),
     );

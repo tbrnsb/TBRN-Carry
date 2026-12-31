@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Nudge 4x1 — a 38 dp coin, a one/two-line title and a 44 dp circular "+".
+  The whole card except "+" opens Transactions.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_clip_r24"
+    android:clipToOutline="true">
+
+    <FrameLayout
+        android:id="@+id/widget_nudge_tint"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <ImageView
+        android:id="@+id/widget_nudge_border"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_ring_r24" />
+
+    <LinearLayout
+        android:id="@+id/widget_nudge_content"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="16dp">
+
+        <ImageView
+            android:id="@+id/widget_nudge_coin"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:contentDescription="Mood coin"
+            android:scaleType="fitCenter" />
+
+        <TextView
+            android:id="@+id/widget_nudge_title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:autoSizeMaxTextSize="15sp"
+            android:autoSizeMinTextSize="11sp"
+            android:autoSizeStepGranularity="1sp"
+            android:autoSizeTextType="uniform"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:text="Anything to log today?"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <FrameLayout
+            android:id="@+id/widget_nudge_plus"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="10dp"
+            android:background="@drawable/widget_nudge_button_bg"
+            android:clickable="true"
+            android:clipToOutline="true"
+            android:contentDescription="Add transaction"
+            android:focusable="true">
+
+            <FrameLayout
+                android:id="@+id/widget_nudge_plus_fill"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <TextView
+                android:id="@+id/widget_nudge_plus_label"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:text="+"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+        </FrameLayout>
+    </LinearLayout>
+</FrameLayout>

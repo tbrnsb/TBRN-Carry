@@ -231,9 +231,43 @@ class CategoryRegistry {
   /// like.
   static Map<String, CustomCategory> _customById = const {};
 
+  /// The record for a BARE NAME, as a transaction stores it, or null.
+  ///
+  /// Kept separately from [_customById] because the two stopped being the same
+  /// thing once the id became stable: a renamed record's id still says
+  /// `custom:coffee` while its name says `brew`. Resolving a label by deriving an
+  /// id from it would find nothing, which is exactly the bug aliases exist to
+  /// prevent.
+  static Map<String, CustomCategory> _customByName = const {};
+
+  /// The record for each category's CURRENT name in id form.
+  ///
+  /// Not folded into [_customById] because a name-derived id is not an identity a
+  /// delete may claim: after a rename the old id belongs to the old rows, and a
+  /// later category may reuse the word. It is still needed for `metaById`, which
+  /// callers reach with a name-derived id from a picker or an old budget.
+  static Map<String, CustomCategory> _customByDerivedId = const {};
+
   /// Replaces the held records. Called by the app once storage has been read.
   static void setCustomCategories(Iterable<CustomCategory> categories) {
-    _customById = {for (final c in categories) c.id: c};
+    final byId = <String, CustomCategory>{};
+    final byName = <String, CustomCategory>{};
+    final byDerivedId = <String, CustomCategory>{};
+    for (final c in categories) {
+      byId[c.id] = c;
+      // ALSO under every id the category has ever answered to, so an id already
+      // written into a transaction or a budget by an older build resolves to
+      // this record. `putIfAbsent` keeps a real stable id winning over a
+      // name-derived alias if the two ever collide.
+      for (final id in c.identityIds) {
+        byId.putIfAbsent(id, () => c);
+      }
+      byName[c.name.trim().toLowerCase()] = c;
+      byDerivedId['custom:${c.name.trim().toLowerCase()}'] = c;
+    }
+    _customById = byId;
+    _customByName = byName;
+    _customByDerivedId = byDerivedId;
     // Rebuilt from scratch every publish, never patched. A rename has to leave
     // the old name pointing at the new record for every past transaction, and an
     // alias that outlived the category it named would resurrect a deleted one.
@@ -244,30 +278,20 @@ class CategoryRegistry {
   }
 
   /// The record for [id], or null when the user has not added it.
-  static CustomCategory? customById(String id) => _customById[id];
+  static CustomCategory? customById(String id) =>
+      _customById[id] ?? _customByDerivedId[id];
 
   /// The record for a BARE NAME, as a transaction stores it, or null.
   ///
-  /// A row holds the name it was written with, not an id, so a label that wants
-  /// to follow a rename has to look the record up by name. Lowercased to match
-  /// the id scheme, which is lowercased for the same reason: "Coffee" and
-  /// "coffee" are one category to a person and two rows without it.
-  ///
-  /// FOLLOWS A RENAME. The id is derived from the name, so renaming a category
-  /// destroys the old key -- a plain lookup by the old name finds nothing and
-  /// every past row keeps reading the name it was written with. That is the bug
-  /// this method exists to fix, and a direct lookup cannot fix it on its own.
-  /// `_aliases` carries each category's previous names, so an old row resolves
-  /// to the category that used to answer to it.
-  ///
-  /// Null when the category has been deleted, which is a real answer and not a
-  /// failure -- the caller keeps whatever text the row was filed under, because
-  /// there is no new name to show.
+  /// A row holds the name it was written with (or, now, a stable id), so a label
+  /// that wants to follow a rename has to look the record up by name. FOLLOWS A
+  /// RENAME through `_aliases`; null when the category has been deleted, which is
+  /// a real answer and not a failure.
   static CustomCategory? customByName(String? name) {
     if (name == null || name.trim().isEmpty) return null;
     final key = name.trim().toLowerCase();
 
-    final direct = _customById['custom:$key'];
+    final direct = _customByName[key];
     if (direct != null) return direct;
 
     // An alias chain, bounded, so a name reused across several renames still
@@ -276,7 +300,7 @@ class CategoryRegistry {
     // only ever recorded from a category that actually held the name.
     var target = _aliases[key];
     for (var hops = 0; target != null && hops < 8; hops++) {
-      final resolved = _customById['custom:${target.toLowerCase()}'];
+      final resolved = _customByName[target.toLowerCase()];
       if (resolved != null) return resolved;
       target = _aliases[target.toLowerCase()];
     }
@@ -303,7 +327,7 @@ class CategoryRegistry {
   static const CategoryMeta _customMeta = CategoryMeta(
     id: 'custom',
     name: 'Custom',
-    icon: Icons.auto_awesome_rounded,
+    icon: Icons.style_rounded,
     // Deliberately mauve rather than another brown: a hand-typed category is the
     // catch-all, and if it looks like a built-in the user cannot tell which slice
     // of the donut it is.
@@ -441,27 +465,35 @@ class CategoryRegistry {
     return null;
   }
 
-  static CategoryMeta metaFor(ExpenseCategory category, {String? customName}) {
+  static CategoryMeta metaFor(
+    ExpenseCategory category, {
+    String? customName,
+    String? customId,
+  }) {
     if (category == ExpenseCategory.other &&
-        customName != null &&
-        customName.isNotEmpty) {
-      // A suggested type keeps its own icon and colour instead of collapsing to
-      // the generic "Custom" sparkle, so "Fruits" reads as fruit in the
-      // breakdown donut and on the detail screen, not as an unnamed other.
-      final suggested = suggestedForName(customName);
-      if (suggested != null) return suggested;
-      // The user's OWN colour and icon when there are any, so a category they
-      // gave an identity in Settings is recognisable everywhere it appears and
-      // not just on the screen where they set it.
-      final held = _customById['custom:${customName.toLowerCase()}'];
+        ((customName != null && customName.isNotEmpty) ||
+            (customId != null && customId.isNotEmpty))) {
+      // The STABLE id first: a row written after the id existed follows a rename
+      // even when its name snapshot is stale. Then the name/alias path, which
+      // covers every row that predates the id.
+      final held =
+          (customId == null ? null : customById(customId)) ??
+          customByName(customName);
       if (held != null) return metaForCustom(held);
-      return CategoryMeta(
-        id: 'custom:${customName.toLowerCase()}',
-        name: customName,
-        icon: _customMeta.icon,
-        color: _customMeta.color,
-        popularity: _customMeta.popularity,
-      );
+      if (customName != null && customName.isNotEmpty) {
+        // A suggested type keeps its own icon and colour instead of collapsing to
+        // the generic "Custom" icon, so "Fruits" reads as fruit in the
+        // breakdown donut and on the detail screen, not as an unnamed other.
+        final suggested = suggestedForName(customName);
+        if (suggested != null) return suggested;
+        return CategoryMeta(
+          id: 'custom:${customName.toLowerCase()}',
+          name: customName,
+          icon: _customMeta.icon,
+          color: _customMeta.color,
+          popularity: _customMeta.popularity,
+        );
+      }
     }
     return _expenseMetas.firstWhere(
       (m) => m.id == category.name,
@@ -503,23 +535,17 @@ class CategoryRegistry {
         }
       }
       // A suggested type keeps its own icon and colour rather than collapsing to
-      // the generic custom sparkle, exactly as [metaFor] does.
+      // the generic custom category, exactly as [metaFor] does.
+      //
+      // THE STORED RECORD WINS FIRST. It used to be checked after the
+      // suggestion, so `metaById('custom:coffee')` came back as
+      // `suggested:coffee` — a different id from the one a budget and a spend
+      // slice held, which made a Coffee budget read zero. The category the user
+      // actually saved carries the id every other caller is using.
+      final stored = customById(id);
+      if (stored != null) return metaForCustom(stored);
       final suggested = suggestedForName(name);
       if (suggested != null) return suggested;
-
-      // AND THE RECORD THE USER ACTUALLY SAVED, if it is loaded.
-      //
-      // This is the difference between a chosen icon existing and a chosen icon
-      // being seen. Everything that renders a category by its stored id -- a
-      // transaction tile, a budget row, a breakdown segment -- comes through
-      // here, and this branch used to hand every one of them the generic
-      // sparkle. So the icon and the colour could be set in Settings, stored
-      // correctly, survive a restart, and still not be drawn anywhere outside
-      // the two screens that happened to hold the record. The name is the
-      // stored one too, so a category the user has since RENAMED is drawn under
-      // the new name rather than the id it was filed under.
-      final stored = _customById[id];
-      if (stored != null) return metaForCustom(stored);
 
       // No record loaded: the id is all there is, so a category named after one
       // the app suggests is recognisable and everything else is generic.

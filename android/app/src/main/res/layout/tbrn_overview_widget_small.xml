@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Overview widget at 2x2: the month, the amount spent, what is left and the
+  spent-against-income meter. Typography and one hairline-thin bar only — no
+  boxes, no sparkline. Every colour is set from the snapshot by
+  TbrnOverviewWidgetProvider; this file only states structure and sizes.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_clip_r22"
+    android:clipToOutline="true">
+
+    <!-- The theme's surface. Full-bleed so the rounded root clips it. -->
+    <FrameLayout
+        android:id="@+id/widget_overview_surface"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- The theme's 1dp ring: the provider tints it with the snapshot's line. -->
+    <ImageView
+        android:id="@+id/widget_overview_border"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_ring_r22" />
+
+    <LinearLayout
+        android:id="@+id/widget_overview_content"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:id="@+id/widget_overview_month"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Spent this month"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/widget_overview_spent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:autoSizeMaxTextSize="31sp"
+            android:autoSizeMinTextSize="16sp"
+            android:autoSizeStepGranularity="1sp"
+            android:autoSizeTextType="uniform"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Rs. 0"
+            android:textSize="31sp" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/widget_overview_left_label"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Left"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/widget_overview_left"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Rs. 0"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="4dp"
+            android:layout_marginTop="8dp">
+
+            <FrameLayout
+                android:id="@+id/widget_overview_meter_track"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <FrameLayout
+                android:id="@+id/widget_overview_meter_fill"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+        </FrameLayout>
+    </LinearLayout>
+</FrameLayout>

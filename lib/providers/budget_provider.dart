@@ -1,8 +1,12 @@
 import 'package:flutter/foundation.dart';
+
+import 'settings_provider.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/services/notification_service.dart';
+import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/utils/format.dart';
 
 /// The limits the user has set, and nothing else.
@@ -36,6 +40,15 @@ class BudgetProvider extends ChangeNotifier {
   int migrationsApplied = 0;
 
   final Map<String, double> _limits = {};
+  static const _tripUnitPrefix = StorageService.tripUnitPrefix;
+  final _tripUnits = <String, Currency>{};
+  Currency tripCurrency(String id, BudgetPeriod period, Currency fallback) =>
+      _tripUnits[BudgetKey.forJourney(id, period).raw] ?? fallback;
+
+  // A legacy trip limit was expressed in the then-current display currency.
+  // Pin that unit once, before a later change can relabel the spending pace.
+  Currency _unit(SharedPreferences prefs) =>
+      SettingsProvider.storedCurrency(prefs);
 
   /// Budgets already notified this session, so a crossing is announced once.
   final Set<String> _notified = {};
@@ -80,6 +93,7 @@ class BudgetProvider extends ChangeNotifier {
     String? scope,
     required String label,
     required double? amount,
+    Currency? currency,
     BudgetPeriod period = BudgetPeriod.month,
   }) async {
     final key = _keyFor(scope, label, period);
@@ -90,6 +104,11 @@ class BudgetProvider extends ChangeNotifier {
     if (_limits[key] == amount) return;
     _limits[key] = amount;
     final prefs = await SharedPreferences.getInstance();
+    if (scope != null) {
+      final unit = _tripUnits[key] ?? currency ?? _unit(prefs);
+      _tripUnits[key] = unit;
+      await prefs.setString('$_tripUnitPrefix$key', unit.code);
+    }
     await prefs.setInt('$_prefix$key', limitToUnits(amount));
     notifyListeners();
   }
@@ -104,10 +123,21 @@ class BudgetProvider extends ChangeNotifier {
     _limits.remove(key);
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('$_prefix$key');
+    if (scope != null) {
+      _tripUnits.remove(key);
+      await prefs.remove('$_tripUnitPrefix$key');
+    }
     notifyListeners();
   }
 
   Future<void> load() async {
+    // A category renamed by a build that still derived ids from names left its
+    // limits under the old id. Move those keys onto the stable id BEFORE reading,
+    // so the limit is not orphaned by the rename. Safe when storage is not open
+    // (a pure unit test of the provider), which is why it is guarded.
+    if (StorageService().isInitialized) {
+      await StorageService().migrateBudgetCategoryLabels();
+    }
     final prefs = await SharedPreferences.getInstance();
     final loaded = <String, double>{};
     var migrated = 0;
@@ -140,6 +170,17 @@ class BudgetProvider extends ChangeNotifier {
       loaded[parsed.raw] = unitsToLimit(units);
     }
 
+    _tripUnits.clear();
+    for (final key in loaded.keys) {
+      if (BudgetKey.parse(key)?.scope == null) continue;
+      final stored = prefs.get('$_tripUnitPrefix$key');
+      final saved = CurrencyX.fromCode(stored is String ? stored : null);
+      final unit = saved ?? _unit(prefs);
+      _tripUnits[key] = unit;
+      if (saved == null) {
+        await prefs.setString('$_tripUnitPrefix$key', unit.code);
+      }
+    }
     migrationsApplied = migrated;
     _limits
       ..clear()
@@ -240,6 +281,7 @@ class BudgetProvider extends ChangeNotifier {
         body: status.describe(
           (value) => AppFormat.money(value, symbol: currencySymbol),
         ),
+        icon: NotificationService.moneyIcon,
       );
     }
   }

@@ -1,8 +1,73 @@
-# Changelog
+# TBRN Carry v2.0.0
 
-Notable changes to this project. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[semantic versioning](https://semver.org/spec/v2.0.0.html).
+TBRN Companion is now TBRN Carry. The Android version continues at **2.0.4 (4019)**. You’ll see the new name on your home screen, notifications, backups and shared trip reports. Existing backups still work.
+
+[Download for Android (ARM64)](https://github.com/tbrnsb/TBRN-Carry/releases/download/v2.0.0/TBRN-Carry-v2.0.0-arm64.apk) · [iPhone build and signing](README.md#iphone) · [Updating from 1.2](#updating-from-12) · [Earlier releases](#earlier-releases)
+
+If you last used [1.2.0](https://github.com/tbrnsb/TBRN-Carry/releases/tag/v1.2.0), you’ll notice a fifth tab. **Overview** opens in the centre, with your balance, upcoming payments and the trip you’re on. Your ledger sits on the left under **Transactions**. Look for **Trips** where you used to find Journey.
+
+<p align="center">
+  <img src="docs/v2/v1-ledger.png" width="31%" alt="The 1.2.0 ledger before updating">
+  <img src="docs/v2/overview.png" width="31%" alt="The new Overview in 2.0">
+  <img src="docs/v2/transactions.png" width="31%" alt="The 2.0 monthly receipt above the ledger">
+</p>
+
+*From left to right, Transactions in 1.2, Overview in 2.0 and the new ledger. These Android screenshots use sample records.*
+
+## Android 2.0.3 · build 4018
+
+- **Automatic backup** saves a checked copy to a folder you approve. Pick a daily, weekly or monthly schedule. [Set up a backup](docs/guide.md#automatic-backup-on-android).
+- **Trips and packs** keep your original list when you discard a linked draft. The editors keep your work if a save fails. You can move a pack between trips or unlink it.
+- **Scan receipt** offers another photo or manual entry when it cannot read a total. **Alerts** shows when Android has paused notifications and how to allow them.
+- **Overview** waits for the first entry before showing Recent. Daily check-in highlights today and confirms a saved day. The printer uses each theme’s chosen receipt, or Classic if you prefer.
+
+## Updating from 1.2
+
+1. In 1.2, select a month and choose **Settings → Data actions → Export this month as CSV**. Repeat for any other months you need. Share a copy of each important group trip. Version 1.2 has no full backup.
+2. Open [the Carry ARM64 APK](https://github.com/tbrnsb/TBRN-Carry/releases/download/v2.0.0/TBRN-Carry-v2.0.0-arm64.apk) on your phone. Choose **Update**. For a new installation, choose **Install**.
+3. Check your totals and journeys. In **Settings → Data and backup**, choose **Back up all data**. Store that file somewhere private. You can restore a v2 backup on another v2 installation.
+
+**If Android reports a package conflict, keep your current app installed.** The public 1.0, 1.1 and 1.2 releases share a signing certificate. Some private test builds use a different one. Check the [update guide](docs/development.md#android-updates) before you proceed.
+
+## From a purchase to a monthly review
+
+You could record income, set budgets and split trip expenses in 1.2. In 2.0 you can plan a payday before you spend it, set money aside for savings or investing and check a purchase against the bills still due.
+
+- **Scan receipt** sits beside Details on Android. Take a photo or choose one from your gallery. Check the suggested total, tap it to fill the amount, then edit or save the entry. [Try a sample receipt](docs/v2/receipt-test.png) with a Rs. 565 total.
+- **Transactions** opens with a receipt for the month. Save a new entry to run the printer. You can mute it and pick ivory or theme-coloured paper in Appearance.
+- **Debts** sit behind the handshake. The badge counts unsettled payments. Link a payment you’ve recorded to clear the reminder without counting the money twice.
+- **View insights** shows where the money went and when the balance changed. Tap a category to see its entries. In **Review**, trace a total to its records and export a monthly or annual PDF.
+
+<p align="center">
+  <img src="docs/v2/expense.png" width="31%" alt="An expense with Scan receipt at the right of Details">
+  <img src="docs/v2/money-plan.png" width="31%" alt="Money plan">
+  <img src="docs/v2/review.png" width="31%" alt="Monthly review">
+</p>
+
+## Take a trip
+
+Open **Trips** to plan a route with stops, or return to a draft. You can attach a packing list before leaving, record a path and add photos or expenses at a stop. Replay a recorded journey at your own pace. Compare the GPS trace with a road match where offline coverage exists.
+
+Choose **Journey book** for a picture to share, or share a trip file so a friend can import the expenses. Review names and addresses before sending. When someone reimburses you, tick the payment in the group summary to keep your income total intact.
+
+<p align="center">
+  <img src="docs/v2/trips.png" width="31%" alt="Trips with a planned journey">
+  <img src="docs/v2/pack.png" width="31%" alt="Packing checklist on Pack">
+  <img src="docs/v2/places.png" width="31%" alt="Saved places on the Places tab">
+</p>
+
+**Pack** now offers editable presets. Start with Everyday Essentials or save your own list for the next trip. In **Places**, pin a favourite, pick a background for its card and set a destination alert. You can save a place from a map link even when you’ve turned location access off.
+
+## Dates, reminders and personal touches
+
+- Switch to Bikram Sambat to follow Nepali month boundaries. Mark birthdays, choose event icons and keep due dates in the agenda.
+- Choose a theme, make your own categories and set the scenery behind Overview. You can import [custom designs](examples/README.md), choose a schedule and control which celebrations appear.
+- On Android, add widgets for the month, recent entries, spending trends, reminders, an active trip, a budget or a commute. Hide amounts before you pin a widget to a shared screen.
+- Try **Settings → Help → Tutorial** to practise with separate records. You can replay a section without touching your own ledger.
+
+[Read the user guide](docs/guide.md) · [Back to TBRN Carry](README.md)
+
+## Earlier releases
 
 ## [1.2.0] - 2026-10-16
 
@@ -164,7 +229,7 @@ record written by 1.1.0 loads exactly as it did, and no storage format changed.
   on.
 - **"Where to?" on a travel expense.** Free text, so a taxi fare can name a
   destination you never saved as a place — which is what makes "what did getting
-  to SmatErr cost" answerable.
+  to Riverside cost" answerable.
 - **A journey's start time can be corrected.** A trip planned for nine that left
   at eleven was wrong for good, with no way to tell it apart from one that really
   did leave at nine.
@@ -175,7 +240,7 @@ record written by 1.1.0 loads exactly as it did, and no storage format changed.
 ### Removed
 
 - **The packing suggestions.** They matched the destination against a keyword
-  list, so a trip called "SmatErr" matched nothing and received the same eight
+  list, so a trip called "Riverside" matched nothing and received the same eight
   generic items every unrecognised name received. They also rendered above your
   own list, which is part of why a packed trip looked unpacked.
 

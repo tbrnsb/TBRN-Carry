@@ -1,0 +1,12 @@
+Nepal offline roads and place labels
+© OpenStreetMap contributors, licensed under the Open Database License 1.0.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+
+This derivative database is offered under ODbL 1.0 in readable, independently
+compressed cells. It contains selected public roads, paths and place labels
+from the Geofabrik Nepal extract dated 2026-12-20.
+https://download.geofabrik.de/asia/nepal/nepal-261220.osm.pbf
+Source MD5 f32ef5d416d56abdaa74993814e688aa.
+tool/build_nepal_roads.py describes how the data was filtered.
+tool/pack_road_cells.py documents the lossless NR2 encoding.

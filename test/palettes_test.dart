@@ -5,6 +5,14 @@ import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/theme/app_chart_colors.dart';
 import 'package:daily_companion/theme/app_palettes.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/widgets/app_icon_controls.dart';
+
+/// The raised card the heatmap is actually painted on.
+///
+/// `scheme.surface` is `spec.surfaceLow`; the card is `surfaceContainerHigh` or
+/// `surfaceContainerLowest`. They are different tokens in every shipped spec.
+Color _heatmapCard(ColorScheme scheme) =>
+    AppSurfaces.specFor(AppSurfaceTier.raised, scheme).color;
 
 /// Every palette in every mode it can actually produce.
 List<({String name, ThemeData theme})> _matrix() {
@@ -66,27 +74,44 @@ void main() {
       }
     });
 
-    test('there are exactly FOUR families, and TBRN is one of them', () {
+    test('there are exactly TEN families, Solitude first, Fieldbook last', () {
       // An exact count, because the whole reason this item exists is that a
       // palette was removed and the removal has to be visible here rather than
-      // inferred. If a fifth family is added, this fails and says so.
-      expect(AppPalette.values, hasLength(4));
-      expect(AppPalette.values.first, AppPalette.tbrn);
-      expect(AppTheme.defaultPalette, AppPalette.tbrn);
+      // inferred. A tenth family fails and says so.
+      expect(AppPalette.values, hasLength(10));
+      expect(AppPalette.values.first, AppPalette.solitude);
+      expect(AppPalette.values.last, AppPalette.fieldbook);
+      expect(AppPalette.values[4], AppPalette.generic);
     });
 
-    test('only TBRN and Catppuccin offer Light, and the rest OMIT it', () {
-      expect(AppPalette.tbrn.supportsLight, isTrue);
+    test('the theme grid leads with Generic, the fresh-install default', () {
+      expect(themeGridOrder, const [
+        AppPalette.generic,
+        AppPalette.fieldbook,
+        AppPalette.solitude,
+        AppPalette.catppuccin,
+        AppPalette.gruvbox,
+        AppPalette.dot,
+        AppPalette.nord,
+        AppPalette.tokyonight,
+        AppPalette.everforest,
+        AppPalette.rosepine,
+      ]);
+      expect(themeGridOrder, hasLength(10));
+      expect(AppTheme.defaultPalette, AppPalette.generic);
+    });
+
+    test('only Gruvbox omits Light, and every other family offers it', () {
       expect(AppPalette.catppuccin.supportsLight, isTrue);
-      expect(AppPalette.solitude.supportsLight, isFalse);
+      expect(AppPalette.solitude.supportsLight, isTrue);
       expect(AppPalette.gruvbox.supportsLight, isFalse);
+      expect(AppPalette.generic.supportsLight, isTrue);
 
       // Omitted, not disabled: `variants` is the single list of what exists, and
       // a disabled Light is a promise the app cannot keep.
-      expect(AppPalette.solitude.variants, isNot(contains(ThemeVariant.light)));
       expect(AppPalette.gruvbox.variants, isNot(contains(ThemeVariant.light)));
-      expect(AppPalette.tbrn.variants, contains(ThemeVariant.light));
       expect(AppPalette.catppuccin.variants, contains(ThemeVariant.light));
+      expect(AppPalette.solitude.variants, contains(ThemeVariant.light));
     });
 
     test('every family offers System, so a user can always follow the OS', () {
@@ -111,13 +136,13 @@ void main() {
         AppPalette.catppuccin.labelForVariant(ThemeVariant.light),
         'Latte',
       );
-      expect(AppPalette.tbrn.labelForVariant(ThemeVariant.dark), 'Dark');
+      expect(AppPalette.solitude.labelForVariant(ThemeVariant.dark), 'Dark');
     });
 
     test('a dark-only family asked for Light falls back to Dark', () {
       // Reachable only from a stored preference the picker cannot produce. A
-      // coherent dark screen beats a cream one in Solitude colours.
-      for (final palette in [AppPalette.solitude, AppPalette.gruvbox]) {
+      // coherent dark screen beats a cream one in Gruvbox colours.
+      for (final palette in [AppPalette.gruvbox]) {
         expect(
           AppPalettes.specFor(palette, ThemeVariant.light).palette,
           palette,
@@ -149,7 +174,7 @@ void main() {
     // THE POINT OF THE STAGE. Material's container roles are what Card, ListTile,
     // menus, dialogs, sheets, filled fields, chips and snack bars paint themselves
     // with, so six levels that all resolve to the page colour means no elevation
-    // anywhere. That is the bug `90a480a` fixed for TBRN, and four new palettes
+    // anywhere. That is the bug `90a480a` fixed, and four new palettes
     // would inherit it without this.
     test('no level repeats another', () {
       for (final entry in _matrix()) {
@@ -280,10 +305,10 @@ void main() {
       }
     });
 
-    test('the tiers resolve from the scheme, not from a named TBRN tone', () {
+    test('the tiers resolve from the scheme, not from a named tone', () {
       // The specific defect: `specFor` returned `AppColors.darkSurface`, so a Card
-      // stayed TBRN-brown on Kanagawa's ink whichever theme was active.
-      final tbrn = AppSurfaces.specFor(
+      // stayed one palette's brown on Kanagawa's ink whichever theme was active.
+      final solitude = AppSurfaces.specFor(
         AppSurfaceTier.raised,
         AppTheme.dark().colorScheme,
       ).color;
@@ -291,7 +316,7 @@ void main() {
         AppSurfaceTier.raised,
         AppTheme.darkFor(AppPalette.gruvbox).colorScheme,
       ).color;
-      expect(tbrn, isNot(gruvbox));
+      expect(solitude, isNot(gruvbox));
     });
   });
 
@@ -310,9 +335,7 @@ void main() {
       final tooLow = <String>[];
 
       for (final entry in _matrix()) {
-        for (final surface in AppCategorySurfaces.forScheme(
-          entry.theme.colorScheme,
-        )) {
+        for (final surface in AppCategorySurfaces.forTheme(entry.theme)) {
           final drawn = AppCategoryColour.resolveAll(bases, surface.$2);
           for (var i = 0; i < drawn.length; i++) {
             final ratio = _contrast(drawn[i], surface.$2);
@@ -334,9 +357,7 @@ void main() {
       // exactly what a user sees and nothing shifts.
       final bases = _paletteHexes();
       for (final entry in _matrix()) {
-        for (final surface in AppCategorySurfaces.forScheme(
-          entry.theme.colorScheme,
-        )) {
+        for (final surface in AppCategorySurfaces.forTheme(entry.theme)) {
           final allPass = bases.every(
             (b) =>
                 _contrast(b, surface.$2) >= AppCategoryColour.minimumContrast,
@@ -362,9 +383,7 @@ void main() {
       // what makes pairwise distances survive resolution exactly.
       final bases = _paletteHexes();
       for (final entry in _matrix()) {
-        for (final surface in AppCategorySurfaces.forScheme(
-          entry.theme.colorScheme,
-        )) {
+        for (final surface in AppCategorySurfaces.forTheme(entry.theme)) {
           final drawn = AppCategoryColour.resolveAll(bases, surface.$2);
           // Compared as a SPREAD rather than as a set of exact values: HSL
           // lightness does not round-trip perfectly through a colour, so the
@@ -392,9 +411,7 @@ void main() {
       // contrast check and quietly change what colour a category IS.
       final bases = _paletteHexes();
       for (final entry in _matrix()) {
-        for (final surface in AppCategorySurfaces.forScheme(
-          entry.theme.colorScheme,
-        )) {
+        for (final surface in AppCategorySurfaces.forTheme(entry.theme)) {
           final drawn = AppCategoryColour.resolveAll(bases, surface.$2);
           for (var i = 0; i < drawn.length; i++) {
             final before = HSLColor.fromColor(bases[i]);
@@ -430,9 +447,7 @@ void main() {
       // than one of low-contrast slices.
       final bases = _paletteHexes();
       for (final entry in _matrix()) {
-        for (final surface in AppCategorySurfaces.forScheme(
-          entry.theme.colorScheme,
-        )) {
+        for (final surface in AppCategorySurfaces.forTheme(entry.theme)) {
           final drawn = AppCategoryColour.resolveAll(bases, surface.$2);
           for (var i = 0; i < drawn.length; i++) {
             expect(
@@ -448,9 +463,7 @@ void main() {
     test('a resolved colour is never the surface itself', () {
       final bases = _paletteHexes();
       for (final entry in _matrix()) {
-        for (final surface in AppCategorySurfaces.forScheme(
-          entry.theme.colorScheme,
-        )) {
+        for (final surface in AppCategorySurfaces.forTheme(entry.theme)) {
           for (final colour in AppCategoryColour.resolveAll(
             bases,
             surface.$2,
@@ -465,8 +478,20 @@ void main() {
   group('the heatmap ramp slots', () {
     test('the ramp is one hue in several separable steps', () {
       for (final entry in _matrix()) {
-        final ramp = AppChartColors.spendRamp(entry.theme.colorScheme);
+        final scheme = entry.theme.colorScheme;
+        final ramp = AppChartColors.spendRamp(scheme, on: _heatmapCard(scheme));
         expect(ramp.length, greaterThanOrEqualTo(4));
+
+        // No step may wash out to white or grey. The old 0.11-per-step walk
+        // took a dark card's top step to L=1.0, which is why the heatmap's
+        // "more" swatch and the map's spending markers vanished.
+        for (var i = 0; i < ramp.length; i++) {
+          expect(
+            HSVColor.fromColor(ramp[i]).saturation,
+            greaterThan(0.1),
+            reason: '${entry.name}: ramp step $i washed out',
+          );
+        }
 
         for (var i = 0; i < ramp.length - 1; i++) {
           expect(
@@ -500,8 +525,9 @@ void main() {
       // cell's surface, so a lightly-spent day looked like nothing happened.
       for (final entry in _matrix()) {
         final scheme = entry.theme.colorScheme;
-        final faintest = AppChartColors.spendRamp(scheme).first;
-        final empty = AppChartColors.heatmapEmpty(scheme);
+        final card = _heatmapCard(scheme);
+        final faintest = AppChartColors.spendRamp(scheme, on: card).first;
+        final empty = AppChartColors.heatmapEmpty(scheme, on: card);
         expect(
           _distance(faintest, empty),
           greaterThan(150),
@@ -517,10 +543,11 @@ void main() {
       // Otherwise the padding around a month reads as a quiet week.
       for (final entry in _matrix()) {
         final scheme = entry.theme.colorScheme;
+        final card = _heatmapCard(scheme);
         expect(
           _distance(
-            AppChartColors.heatmapDead(scheme),
-            AppChartColors.heatmapEmpty(scheme),
+            AppChartColors.heatmapDead(scheme, on: card),
+            AppChartColors.heatmapEmpty(scheme, on: card),
           ),
           greaterThan(0),
           reason:
@@ -534,11 +561,16 @@ void main() {
       // design, and the empty cell is a surface rather than a mark.
       for (final entry in _matrix()) {
         final scheme = entry.theme.colorScheme;
-        final length = AppChartColors.rampLength(scheme);
+        final card = _heatmapCard(scheme);
+        final length = AppChartColors.rampLength(scheme, on: card);
         for (var i = 0; i < length; i++) {
-          final step = AppChartColors.spendStep(scheme, (i + 0.5) / length);
+          final step = AppChartColors.spendStep(
+            scheme,
+            (i + 0.5) / length,
+            on: card,
+          );
           expect(
-            _contrast(step, scheme.surface),
+            _contrast(step, card),
             greaterThanOrEqualTo(AppCategoryColour.minimumContrast),
             reason: '${entry.name}: spend step $i is invisible on the card',
           );
@@ -552,12 +584,14 @@ void main() {
       // quantisation rather than the ramp.
       for (final entry in _matrix()) {
         final scheme = entry.theme.colorScheme;
-        final length = AppChartColors.rampLength(scheme);
-        var previous = AppChartColors.spendStep(scheme, 0.01);
+        final card = _heatmapCard(scheme);
+        final length = AppChartColors.rampLength(scheme, on: card);
+        var previous = AppChartColors.spendStep(scheme, 0.01, on: card);
         for (var band = 1; band < length; band++) {
           final current = AppChartColors.spendStep(
             scheme,
             (band + 0.5) / length,
+            on: card,
           );
           expect(
             _distance(previous, current),
@@ -574,10 +608,169 @@ void main() {
     test('zero intensity is the empty cell, not the ramp', () {
       for (final entry in _matrix()) {
         final scheme = entry.theme.colorScheme;
+        final card = _heatmapCard(scheme);
         expect(
-          AppChartColors.spendStep(scheme, 0),
-          AppChartColors.heatmapEmpty(scheme),
+          AppChartColors.spendStep(scheme, 0, on: card),
+          AppChartColors.heatmapEmpty(scheme, on: card),
         );
+      }
+    });
+  });
+
+  group('the four new families', () {
+    const newFamilies = [
+      AppPalette.nord,
+      AppPalette.tokyonight,
+      AppPalette.everforest,
+      AppPalette.rosepine,
+    ];
+
+    test('register a label, a card line and both brightnesses', () {
+      expect(AppPalette.nord.label, 'Nord');
+      expect(AppPalette.tokyonight.label, 'Tokyo Night');
+      expect(AppPalette.everforest.label, 'Everforest');
+      expect(AppPalette.rosepine.label, 'Rosé Pine');
+
+      expect(AppPalette.nord.description, 'Arctic blue-grey, frost and aurora');
+      expect(AppPalette.tokyonight.description, 'Deep indigo, neon ink');
+      expect(AppPalette.everforest.description, 'Forest green, moss and earth');
+      expect(AppPalette.rosepine.description, 'Pine, rose, gold and iris');
+
+      expect(AppPalette.tokyonight.labelForVariant(ThemeVariant.light), 'Day');
+      expect(AppPalette.tokyonight.labelForVariant(ThemeVariant.dark), 'Night');
+      expect(AppPalette.rosepine.labelForVariant(ThemeVariant.light), 'Dawn');
+      expect(AppPalette.rosepine.labelForVariant(ThemeVariant.dark), 'Dark');
+      for (final palette in [AppPalette.nord, AppPalette.everforest]) {
+        expect(palette.labelForVariant(ThemeVariant.light), 'Light');
+        expect(palette.labelForVariant(ThemeVariant.dark), 'Dark');
+      }
+
+      for (final palette in newFamilies) {
+        expect(palette.hasLauncherIcon, isTrue);
+        expect(palette.variants, [
+          ThemeVariant.system,
+          ThemeVariant.light,
+          ThemeVariant.dark,
+        ]);
+        expect(AppPalettes.lightFor(palette), isNotNull);
+        expect(AppPalettes.darkFor(palette), isNotNull);
+      }
+    });
+
+    test('state every optional role instead of falling back', () {
+      for (final palette in newFamilies) {
+        for (final spec in [
+          AppPalettes.darkFor(palette),
+          AppPalettes.lightFor(palette)!,
+        ]) {
+          expect(spec.tertiary, isNotNull, reason: '${palette.name} tertiary');
+          expect(spec.expense, isNotNull, reason: '${palette.name} expense');
+          expect(spec.income, isNotNull, reason: '${palette.name} income');
+          expect(
+            spec.accentWarm,
+            isNotNull,
+            reason: '${palette.name} accentWarm',
+          );
+          expect(
+            spec.accentCool,
+            isNotNull,
+            reason: '${palette.name} accentCool',
+          );
+          expect(spec.container, isNot(spec.surfaceHigh));
+          expect(spec.container, isNot(spec.surfaceHighest));
+        }
+      }
+    });
+
+    test('text, money, status and outline clear their floors', () {
+      for (final palette in newFamilies) {
+        for (final brightness in [Brightness.dark, Brightness.light]) {
+          final theme = AppTheme.forVariant(
+            palette,
+            brightness == Brightness.dark
+                ? ThemeVariant.dark
+                : ThemeVariant.light,
+          );
+          final scheme = theme.colorScheme;
+          final spec = brightness == Brightness.dark
+              ? AppPalettes.darkFor(palette)
+              : AppPalettes.lightFor(palette)!;
+          final surfaces = <String, Color>{
+            'page': theme.scaffoldBackgroundColor,
+            'raised': AppSurfaces.specFor(AppSurfaceTier.raised, scheme).color,
+            'flat': AppSurfaces.specFor(AppSurfaceTier.flat, scheme).color,
+            'accent': AppSurfaces.specFor(AppSurfaceTier.accent, scheme).color,
+          };
+
+          for (final entry in surfaces.entries) {
+            expect(
+              _contrast(scheme.onSurface, entry.value),
+              greaterThanOrEqualTo(4.5),
+              reason: '${palette.name} ${brightness.name} text ${entry.key}',
+            );
+            for (final (name, colour) in [
+              ('error', spec.error),
+              ('success', spec.success),
+              ('warning', spec.warning),
+              ('expense', spec.expense!),
+              ('income', spec.income!),
+            ]) {
+              expect(
+                _contrast(colour, entry.value),
+                greaterThanOrEqualTo(4.5),
+                reason:
+                    '${palette.name} ${brightness.name} $name on '
+                    '${entry.key}',
+              );
+            }
+          }
+
+          for (final surface in [surfaces['page']!, surfaces['raised']!]) {
+            expect(
+              _contrast(scheme.outline, surface),
+              greaterThanOrEqualTo(3.3),
+              reason: '${palette.name} ${brightness.name} outline',
+            );
+          }
+        }
+      }
+    });
+
+    test('the ladder steps are visible and never the page', () {
+      for (final palette in newFamilies) {
+        for (final theme in [
+          AppTheme.darkFor(palette),
+          AppTheme.lightFor(palette),
+        ]) {
+          final scheme = theme.colorScheme;
+          final ladder = [
+            scheme.surfaceContainerLowest,
+            scheme.surfaceContainerLow,
+            scheme.surfaceContainer,
+            scheme.surfaceContainerHigh,
+            scheme.surfaceContainerHighest,
+          ];
+          for (var i = 0; i < ladder.length - 1; i++) {
+            expect(
+              _distance(ladder[i], ladder[i + 1]),
+              greaterThan(2.0),
+              reason: '${palette.name}: ladder steps $i/${i + 1} too close',
+            );
+          }
+          final seen = <int>{};
+          for (var i = 0; i < ladder.length; i++) {
+            final colour = ladder[i];
+            expect(seen.add(colour.toARGB32()), isTrue);
+            // `surfaceLow` IS `scheme.surface` in light mode, so it is allowed
+            // to sit next to the page; the other tiers are not.
+            if (i == 1) continue;
+            expect(
+              _distance(theme.scaffoldBackgroundColor, colour),
+              greaterThan(6.0),
+              reason: '${palette.name}: a ladder tier is the page',
+            );
+          }
+        }
       }
     });
   });

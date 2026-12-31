@@ -14,7 +14,7 @@ import 'app_palettes.dart';
 ///
 /// So the pair travels as its own extension, is OPTIONAL per family, and falls
 /// back to the scheme when a family has not asked for one. A widget that uses it
-/// therefore works on all four palettes without knowing which ones have accents,
+/// therefore works on every palette without knowing which ones have accents,
 /// and a family that ships with one hue keeps exactly the one it had.
 ///
 /// A [ThemeExtension] rather than a global lookup because a theme switch has to
@@ -29,7 +29,7 @@ class AppAccents extends ThemeExtension<AppAccents> {
   /// The fallback is not a failure path. A family with no declared accent gets
   /// `primary` and `secondary`, which is exactly the pair it always had, so a
   /// widget written against [warm] and [cool] degrades to today's behaviour on
-  /// TBRN, Catppuccin and Solitude instead of rendering an invented colour.
+  /// Catppuccin, Solitude and Dot instead of rendering an invented colour.
   factory AppAccents.from(ColorScheme scheme, AppPaletteSpec spec) =>
       AppAccents(
         warm: spec.accentWarm ?? scheme.primary,

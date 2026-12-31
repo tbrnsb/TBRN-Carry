@@ -1,3 +1,5 @@
+import 'package:daily_companion/utils/civil_calendar.dart';
+
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
@@ -6,6 +8,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import 'package:daily_companion/models/index.dart';
+import 'package:daily_companion/providers/location_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/services/csv_document.dart';
@@ -16,10 +19,11 @@ import 'package:daily_companion/widgets/widgets.dart';
 
 /// Importing a CSV of transactions, as the reverse of the export.
 ///
-/// ONE DOCUMENTED FORMAT ONLY. `date,description,amount,category,type`, exactly
-/// what [CsvDocument] writes. No bank-statement layouts, no PDF, no guesswork:
-/// this app does not know what your bank calls a column and pretending
-/// otherwise is how people import 300 rows of column headings.
+/// ONE DOCUMENTED FORMAT ONLY. [CsvDocument.header] — the historical five
+/// columns followed by time, payment, place, latitude, longitude and journey id.
+/// Older files with only the first five are read with defaults. No bank-statement
+/// layouts, no PDF, no guesswork: this app does not know what your bank calls a
+/// column and pretending otherwise is how people import 300 rows of headings.
 ///
 /// PREVIEW BEFORE WRITING, ALWAYS. The user sees every row that parsed, every row
 /// that did not and why, and every row already on the phone — and can drop any of
@@ -121,12 +125,17 @@ class _CsvImportSheetState extends State<CsvImportSheet> {
   Future<void> _analyse() async {
     setState(() => _loading = true);
     final provider = context.read<TransactionProvider>();
+    // Read before the await so a row's place name can be resolved against the
+    // places already on this phone. The importer never creates a place.
+    final locations = context.read<LocationProvider>().locations;
     final existing = await provider.existingLedgerForImport();
 
     final plan = CsvImportPlan.analyse(
       text: widget.text,
       existing: existing,
       fileName: widget.fileName,
+      locations: locations,
+      fallbackCurrency: provider.currency,
     );
     if (!mounted) return;
     setState(() {
@@ -184,9 +193,6 @@ class _CsvImportSheetState extends State<CsvImportSheet> {
                   child: EmptyState(
                     icon: Icons.upload_file_rounded,
                     title: 'Nothing to import',
-                    message:
-                        'No transactions in that file. The format is one row per '
-                        'transaction: date, description, amount, category, type.',
                   ),
                 )
               else
@@ -241,18 +247,22 @@ class _CsvImportSheetState extends State<CsvImportSheet> {
     // "importing the same file twice changes nothing" true rather than usually
     // true.
     final existing = await provider.existingLedgerForImport();
+    // ONE definition of the duplicate key, shared with the plan. A hand-written
+    // copy here is exactly how the preview and the write drift apart.
     final known = <String>{
       for (final t in existing)
-        '${t.date.toIso8601String().substring(0, 10)}|'
-            '${(t.amount * 100).round()}|${t.description.trim().toLowerCase()}',
+        CsvImportPlan.keyOf(t, fallbackCurrency: plan.fallbackCurrency),
     };
 
     final toWrite = <Transaction>[];
     final customCategories = <String>{};
     for (final row in plan.newRows) {
       if (_dropped.contains('${row.lineNumber}')) continue;
-      if (known.contains(row.dedupeKey)) continue;
-      final transaction = row.toTransaction();
+      if (known.contains(row.dedupeKeyFor(plan.fallbackCurrency))) continue;
+      final transaction = row.toTransaction(
+        placeLookup: plan.placesByName,
+        fallbackCurrency: plan.fallbackCurrency,
+      );
       if (transaction == null) continue;
       toWrite.add(transaction);
 
@@ -269,7 +279,10 @@ class _CsvImportSheetState extends State<CsvImportSheet> {
       // touching `context` across the gap. Reading `context.read` again would be.
       navigator.pop();
       messenger.showSnackBar(
-        const SnackBar(content: Text('Nothing new to import.')),
+        const SnackBar(
+          content: Text('Nothing new to import.'),
+          duration: AppSnackBar.duration,
+        ),
       );
       return;
     }
@@ -288,6 +301,7 @@ class _CsvImportSheetState extends State<CsvImportSheet> {
               ? 'Imported 1 transaction.'
               : 'Imported ${written.length} transactions.',
         ),
+        duration: AppSnackBar.duration,
       ),
     );
   }
@@ -330,16 +344,6 @@ class _PlanBody extends StatelessWidget {
               Text(
                 plan.summary,
                 key: const ValueKey('csv-import-summary'),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: AppSpacing.xs),
-              // Said out loud, because a user who did not know duplicates were
-              // detected would read "12 of 20 skipped" as a bug.
-              Text(
-                'Nothing already on this phone is changed or overwritten. '
-                'Identical rows are skipped.',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -389,18 +393,18 @@ class _RowTile extends StatelessWidget {
     final scheme = theme.colorScheme;
     final key = '${row.lineNumber}';
 
-    final isDuplicate = plan.duplicates.contains(row.dedupeKey);
+    final isDuplicate = plan.isDuplicate(row);
     final isDropped = dropped.contains(key);
 
     // Three states, and each says so in words. A checkbox on a row that cannot be
     // ticked, with no explanation, is a control that looks broken.
-    final (String stateLabel, Color stateColour) = !row.isValid
-        ? ('Could not read', scheme.error)
+    final stateLabel = !row.isValid
+        ? 'Could not read'
         : isDuplicate
-        ? ('Already on this phone', scheme.onSurfaceVariant)
+        ? 'Already on this phone'
         : isDropped
-        ? ('Skipped', scheme.onSurfaceVariant)
-        : ('Will import', scheme.primary);
+        ? 'Skipped'
+        : 'Will import';
 
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.xxs),
@@ -429,10 +433,19 @@ class _RowTile extends StatelessWidget {
               ? [
                   if (row.categoryName!.trim().isNotEmpty)
                     row.categoryName!.trim(),
-                  DateFormat.yMd().format(row.date!),
-                  AppFormat.money(row.amount!, symbol: currency),
+                  // The app's own date format, the one every row and detail
+                  // screen shows. `11/18/2026` made the preview the only place
+                  // in the app speaking a different dialect.
+                  displayDay(row.date!, DateFormat.yMMMd()),
+                  AppFormat.money(
+                    row.amount!,
+                    symbol: row.currency?.symbol ?? currency,
+                  ),
+                  // The state is said ONCE, here in the meta line. It used to be
+                  // repeated as a trailing label at the right edge, so every row
+                  // said "Will import" twice.
                   stateLabel,
-                ].join(' · ')
+                ].join(', ')
               // The reason, verbatim. "Could not read" on its own is useless;
               // "unreadable amount" tells the user which line to fix.
               : '${row.failure} — ${row.raw}',
@@ -441,10 +454,6 @@ class _RowTile extends StatelessWidget {
           style: theme.textTheme.bodySmall?.copyWith(
             color: row.isValid ? scheme.onSurfaceVariant : scheme.error,
           ),
-        ),
-        secondary: Text(
-          stateLabel,
-          style: theme.textTheme.labelSmall?.copyWith(color: stateColour),
         ),
       ),
     );

@@ -127,10 +127,9 @@ class LocationInsightService {
     Location? best;
     double bestDistance = double.infinity;
     for (final location in locations) {
-      if (isCheckpointDeclined(location.id)) continue;
-      if (!location.isWithinGeofence(latitude, longitude)) continue;
+      if (location.isArchived || isCheckpointDeclined(location.id)) continue;
       final distance = location.calculateDistance(latitude, longitude);
-      if (distance < bestDistance) {
+      if (distance <= location.radiusMeters && distance < bestDistance) {
         bestDistance = distance;
         best = location;
       }
@@ -146,8 +145,9 @@ class LocationInsightService {
   }
 
   /// Cluster transaction coordinates and return candidates that have been
-  /// visited on at least [visitThreshold] distinct days and are not inside
-  /// an already-saved checkpoint nor recently dismissed.
+  /// visited on at least [visitThreshold] transactions and are not inside
+  /// an already-saved checkpoint nor recently dismissed. A save should only
+  /// suggest the spot where that specific transaction was recorded.
   ///
   /// Takes [Transaction], not [Expense]: income carries a location too, and a
   /// spot the user is paid at repeatedly is the same evidence as a shop they
@@ -155,11 +155,13 @@ class LocationInsightService {
   static List<FrequentLocationCandidate> findFrequentLocations({
     required List<Transaction> transactions,
     required List<Location> savedLocations,
+    String? transactionId,
   }) {
     final located = transactions.where((e) => e.hasCoordinates).toList();
     if (located.length < visitThreshold) return const [];
 
     final clusters = <_Cluster>[];
+    _Cluster? requested;
     for (final transaction in located) {
       _Cluster? match;
       for (final cluster in clusters) {
@@ -174,15 +176,15 @@ class LocationInsightService {
           break;
         }
       }
-      if (match == null) {
-        clusters.add(_Cluster()..add(transaction));
-      } else {
-        match.add(transaction);
-      }
+      final cluster = match ?? _Cluster();
+      if (match == null) clusters.add(cluster);
+      cluster.add(transaction);
+      if (transaction.id == transactionId) requested = cluster;
     }
 
     final candidates = <FrequentLocationCandidate>[];
     for (final cluster in clusters) {
+      if (transactionId != null && cluster != requested) continue;
       // THE COUNT IS TRANSACTIONS, NOT DAYS. It used to be
       // `cluster.visitDays.length`, which meant five expenses recorded in one
       // sitting counted as ONE visit and the prompt never appeared — the user

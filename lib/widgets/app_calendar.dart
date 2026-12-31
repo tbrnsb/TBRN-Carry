@@ -13,7 +13,9 @@ import 'package:daily_companion/screens/calendar_screen.dart';
 /// One widget rather than four copies, so there is a single place that decides
 /// the icon, the tooltip, the route and the key a test looks for.
 class AppCalendarButton extends StatelessWidget {
-  const AppCalendarButton({super.key});
+  const AppCalendarButton({super.key, this.onOpenLedger});
+
+  final VoidCallback? onOpenLedger;
 
   /// Key for tests. NEVER `find.byIcon`: the calendar screen is full of chevrons
   /// and date glyphs, and the icon is also drawn inside it.
@@ -30,7 +32,7 @@ class AppCalendarButton extends StatelessWidget {
       key: buttonKey,
       tooltip: 'Calendar',
       icon: const Icon(Icons.calendar_month_rounded),
-      onPressed: () => open(context),
+      onPressed: () => CalendarScreen.open(context, onOpenLedger: onOpenLedger),
     );
   }
 }

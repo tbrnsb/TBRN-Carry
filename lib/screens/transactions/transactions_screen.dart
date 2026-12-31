@@ -1,5 +1,21 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
+
+import '../schedules_screen.dart';
+
+import 'package:daily_companion/widgets/tab_add_button.dart';
+import 'package:daily_companion/services/app_haptics.dart';
+import 'package:daily_companion/utils/civil_calendar.dart';
+import 'package:daily_companion/widgets/civil_picker.dart';
+
+import 'dart:async';
+
+import 'receipt_printer.dart';
+import 'receipt_layout.dart';
+import '../budgets/money_plan_screen.dart';
+import '../settings/category_management_screen.dart';
+
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
@@ -7,70 +23,141 @@ import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/location_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
+import 'package:daily_companion/screens/budgets/budgets_screen.dart';
 import 'package:daily_companion/screens/transactions/add_transaction_sheet.dart';
+import 'package:daily_companion/screens/transactions/archived_transactions_screen.dart';
 import 'package:daily_companion/screens/transactions/expense_detail_screen.dart';
 import 'package:daily_companion/screens/transactions/income_detail_screen.dart';
-import 'package:daily_companion/theme/app_chart_colors.dart';
+import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+
+import 'package:daily_companion/theme/design_roles.dart';
+import 'package:daily_companion/tutorial/tutorial_controller.dart';
+import 'package:daily_companion/tutorial/tutorial_target.dart';
 import 'package:daily_companion/utils/date_window.dart';
 import 'package:daily_companion/utils/format.dart';
 import 'package:daily_companion/widgets/widgets.dart';
 
 class TransactionsScreen extends StatefulWidget {
-  const TransactionsScreen({super.key});
+  const TransactionsScreen({super.key, this.active = true});
+
+  final bool active;
 
   @override
-  State<TransactionsScreen> createState() => _TransactionsScreenState();
+  State<TransactionsScreen> createState() => TransactionsScreenState();
 }
 
-class _TransactionsScreenState extends State<TransactionsScreen> {
-  /// Whether the "Add" FAB is on screen right now.
-  ///
-  /// A floating action button is painted ON TOP of the list, so it covers
-  /// whatever the user has scrolled underneath it. On the device it sat squarely
-  /// on the heatmap's colour scale and hid two of its five swatches -- a chart
-  /// that cannot be read because of a button that is not even its subject.
-  ///
-  /// Bottom padding cannot fix that. [AppSpacing.screenPaddingWithFab] only
-  /// guarantees the LAST row can be scrolled clear, and the heatmap sits in the
-  /// middle of a long screen. So the button gets out of the way while the user
-  /// is reading, and comes back the moment they scroll up or return to the top.
-  bool _fabVisible = true;
+class TransactionsScreenState extends State<TransactionsScreen> {
+  bool _showInsights = false;
 
-  double _lastScrollPixels = 0;
+  void showLedger() {
+    if (mounted && _showInsights) setState(() => _showInsights = false);
+  }
 
-  /// Hides the FAB on the way down and brings it back on the way up.
+  /// The row a save just printed into the ledger, if any.
   ///
-  /// Always shown again at the top, so it is never missing from a screen someone
-  /// has just landed on.
-  bool _onScroll(ScrollUpdateNotification note) {
-    final pixels = note.metrics.pixels;
-    final atTop = pixels <= 0;
-    final movingDown = pixels > _lastScrollPixels;
-    _lastScrollPixels = pixels;
-    final shouldShow = atTop || !movingDown;
-    if (shouldShow != _fabVisible) {
-      setState(() => _fabVisible = shouldShow);
+  /// UI state only: the write is already committed by the provider, and this
+  /// id is used for one 220ms entrance and then dropped. It is never read by
+  /// anything that decides what data exists.
+  String? _printInId;
+
+  /// How many archived transactions and places sit behind the ledger banner.
+  /// Read from storage, never guessed from the live month.
+  int _archivedCount = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadArchivedCount();
+  }
+
+  @override
+  void didUpdateWidget(covariant TransactionsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) unawaited(_loadArchivedCount());
+  }
+
+  /// Opens the expense form, for the home-screen widget's Add action.
+  ///
+  /// Public because `HomeScreen` owns the tab and routes the deep link through a
+  /// `GlobalKey` to this state. The app bar's Add uses the chooser; the widget's
+  /// button says "Add expense", so it goes straight to the expense form.
+  Future<void> openAddExpense() async {
+    final id = await AddTransactionSheet.showExpense(context);
+    _printedIn(id);
+  }
+
+  /// The app bar's Add: the Expense/Income chooser, then the form.
+  Future<void> _openAddTransaction() async {
+    TutorialController.maybeOf(context)?.signal('money.addOpened');
+    final id = await AddTransactionSheet.show(context);
+    _printedIn(id);
+  }
+
+  /// Opens the chooser, for the Overview tab's Add.
+  ///
+  /// Public for the same reason as [openAddExpense]: `HomeScreen` owns the tab
+  /// and reaches this state through a `GlobalKey`. The sheet is "Add
+  /// transaction" and the Overview ledger shows both directions, so the
+  /// direction is a real question here and gets asked.
+  Future<void> openAddTransaction() => _openAddTransaction();
+
+  /// Remembers a just-saved expense so its row can print in.
+  ///
+  /// A null id (income, cancel, edit) simply clears the mark: nothing new
+  /// landed in this ledger.
+  void _printedIn(String? id) {
+    if (!mounted) return;
+    setState(() => _printInId = id);
+  }
+
+  /// Re-reads how much sits in the archive so the banner can appear, change
+  /// its count, or vanish after an archive, trash or restore.
+  Future<void> _loadArchivedCount() async {
+    try {
+      final counts = await StorageService().getStorageCounts();
+      final total = counts.archivedTransactions + counts.archivedPlaces;
+      if (!mounted || total == _archivedCount) return;
+      setState(() => _archivedCount = total);
+    } catch (_) {
+      // The count only drives an optional banner; a storage read that fails
+      // must not take the ledger down with it.
     }
-    return false;
   }
 
   @override
   Widget build(BuildContext context) {
+    final tutorialStep = TutorialController.maybeOf(context)?.currentStep?.id;
+    final chartStep =
+        tutorialStep == 'money.when' || tutorialStep == 'money.where';
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Transactions'),
-        // Search, then calendar, then settings — the same order on every tab, so
-        // the control that moves between days sits in the same place whichever
-        // screen you are on.
-        actions: const [
-          AppSearchButton(),
-          AppCalendarButton(),
-          AppGearButton(),
+        toolbarHeight: 72,
+        title: AppType.tabTitle(context, 'Transactions'),
+        actionsPadding: const EdgeInsets.only(right: AppSpacing.xs),
+        actions: [
+          const AppSearchButton(),
+          AppCalendarButton(onOpenLedger: showLedger),
+          const AppGearButton(),
         ],
       ),
-      body: Consumer<TransactionProvider>(
-        builder: (context, provider, _) {
+      floatingActionButton: TutorialTarget(
+        name: 'transactions.add',
+        child: FloatingActionButton(
+          key: const ValueKey('transactions-add'),
+          tooltip: 'Add transaction',
+          shape: const CircleBorder(),
+          onPressed: () {
+            AppHaptics.tap();
+            _openAddTransaction();
+          },
+          child: const AddMark(Icons.receipt_long_outlined),
+        ),
+      ),
+      body: Selector<TransactionProvider, (TransactionProvider, int, TransactionFilter, DateTime?)>(
+        selector: (_, p) => (p, p.dataRevision, p.filter, p.selectedDay),
+        builder: (context, selected, _) {
+          final provider = selected.$1;
           if (provider.isLoading) {
             return const Center(child: CircularProgressIndicator());
           }
@@ -81,26 +168,68 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
             );
           }
 
-          final currentMonth = provider.currentMonth ?? DateTime.now();
+          final currentMonth = provider.currentMonth ?? clock.now();
           // The list is the month, always. It used to switch to the search
           // result set whenever the provider said a search was active, which
           // meant leaving the search screen could leave you here looking at a
           // search you had already closed.
           final transactions = provider.filteredTransactions;
-          final totalIncome = provider.totalIncome;
-          final totalExpenses = provider.totalExpenses;
-          final balance = provider.balance;
-          final currencySymbol = context.select<SettingsProvider, String>(
-            (s) => s.currency.symbol,
-          );
-          // The two category breakdowns, as swipeable pages. Built once: each
-          // walks the month's transactions and resolves metadata for every entry.
-          final breakdownPages = _breakdownPages(
-            provider,
-            currencySymbol: currencySymbol,
-          );
 
-          final dailyTotals = [
+          // A SAVED ROW THE VIEW CANNOT SHOW is explained, never dropped in
+          // silence. The provider records the last such write; the banner
+          // below is the persistent half of the explanation and the SnackBar
+          // the one-shot half. The announce memo lives on the provider — the
+          // state this screen draws returns with the tab.
+          final hiddenSave = provider.lastHiddenSave;
+          if (widget.active &&
+              hiddenSave != null &&
+              provider.consumeHiddenSaveAnnouncement()) {
+            if (!provider.isVisibleInCurrentView(hiddenSave)) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted || !widget.active) return;
+                _announceHiddenSave(provider, hiddenSave);
+              });
+            }
+          }
+
+          final currency = context.select<SettingsProvider, Currency>(
+            (s) => s.currency,
+          );
+          final currencySymbol = currency.symbol;
+          final entries = provider.allLiveMyLedgerTransactions();
+          final balances = provider.balancesFor(entries);
+          final today = clock.now();
+          final funds = provider.money(unit: currency, at: today);
+          final day = provider.selectedDay;
+          final saved = funds.plan.savedDuring(
+            day == null
+                ? CivilCalendar.display.window(currentMonth)
+                : (start: dayOnly(day), end: shiftDay(dayOnly(day), 1)),
+            entries,
+            provider.currency,
+          );
+          DateTime? last;
+          for (final entry in entries) {
+            if (!entry.date.isAfter(today) &&
+                (last == null || entry.date.isAfter(last))) {
+              last = entry.date;
+            }
+          }
+          final idleDays = last == null ? 0 : today.difference(last).inDays;
+          final currentCurrencyRows = provider.myLedger.where(
+            (row) => row.currencyOr(currency) == currency,
+          );
+          final cashCount = currentCurrencyRows
+              .where((row) => row.paymentMethod == PaymentMethod.cash)
+              .length;
+          final onlineCount = currentCurrencyRows
+              .where((row) => row.paymentMethod == PaymentMethod.online)
+              .length;
+          final paymentSplit = onlineCount > 0
+              ? provider.actualPaymentSplit
+              : null;
+
+          late final dailyTotals = [
             for (final total in provider.dailyTotals)
               DayTotal(
                 date: total.day,
@@ -109,262 +238,282 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
               ),
           ];
 
-          return RefreshIndicator(
-            onRefresh: () => provider.loadTransactionsForMonth(
-              currentMonth.year,
-              currentMonth.month,
-            ),
-            child: NotificationListener<ScrollUpdateNotification>(
-              onNotification: _onScroll,
+          // The pager's two pages, resolved once. The chips do not narrow
+          // these: they are the month's categories, both directions.
+          late final expenseSegments = _expenseSegments(provider);
+          late final incomeSegments = _incomeSegments(provider);
+          final hasInsights = provider.periodEntryCount > 0;
+          final showInsights = hasInsights && (_showInsights || chartStep);
+
+          final rows = showInsights
+              ? const <Widget>[]
+              : _groupTransactions(transactions, currency);
+
+          // A tap on the page ground dismisses an open tray. Child tap handlers
+          // win the arena, so this only fires where nothing else claimed the
+          // tap; taps on a row or its actions behave as before.
+          return GestureDetector(
+            key: const ValueKey('ledger-dismiss-layer'),
+            behavior: HitTestBehavior.translucent,
+            onTap: SwipeActionRow.closeOpenRow,
+            child: RefreshIndicator(
+              onRefresh: () => provider.loadMonthContaining(currentMonth),
               child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                // Clears the FAB, which otherwise covers the count, the
-                // pager's page label and the last row of the list.
-                padding: AppSpacing.screenPaddingWithFab,
+                padding: const EdgeInsets.only(bottom: 88),
                 children: [
-                  _MonthSummaryCard(
-                    month: currentMonth,
-                    totalIncome: totalIncome,
-                    totalExpenses: totalExpenses,
-                    balance: balance,
-                    averageDaily: provider.getAverageDailySpending(),
-                    currencySymbol: currencySymbol,
-                    count: provider.filteredTransactions.length,
-                    onPrevious: provider.previousMonth,
-                    onNext: provider.nextMonth,
-                    // DISABLED, not hidden and not inert. A chevron that is
-                    // present but does nothing is a tap that produces no change,
-                    // which is indistinguishable from a tap that did not register.
-                    // A disabled one says the boundary is reached; a missing one
-                    // would leave a gap that looks like a layout mistake.
-                    canGoPrevious: provider.canGoToPreviousMonth,
-                    canGoNext: provider.canGoToNextMonth,
-                    onPickDay: () => _pickDay(context, provider),
-                    selectedDayLabel: provider.selectedDay == null
-                        ? null
-                        : DateFormat.yMMMMd().format(provider.selectedDay!),
-                    // No await here, so reading `context` is safe.
-                    onClearDay: () => _applyDaySelection(
-                      ScaffoldMessenger.of(context),
-                      provider,
-                      provider.setSelectedDay(null),
+                  TutorialTarget(
+                    name: 'money.summary',
+                    child: _LedgerSummary(
+                      recorded: provider.recorded,
+                      idleDays: idleDays,
+                      count: provider.periodEntryCount,
+                      through:
+                          provider.selectedDay ??
+                          (CivilCalendar.display.sameMonth(
+                                currentMonth,
+                                clock.now(),
+                              )
+                              ? clock.now()
+                              : shiftDay(
+                                  CivilCalendar.display
+                                      .window(currentMonth)
+                                      .end,
+                                  -1,
+                                )),
+                      active: widget.active,
+                      monthSwitcher: _MonthSwitcher(
+                        month: currentMonth,
+                        onPrevious: provider.previousMonth,
+                        onNext: provider.nextMonth,
+                        canGoPrevious: provider.canGoToPreviousMonth,
+                        canGoNext: provider.canGoToNextMonth,
+                        onPickDay: () => _pickDay(context, provider),
+                        selectedDayLabel: provider.selectedDay == null
+                            ? null
+                            : displayDay(
+                                provider.selectedDay!,
+                                DateFormat.yMMMMd(),
+                              ),
+                        onClearDay: () => _applyDaySelection(
+                          ScaffoldMessenger.of(context),
+                          provider,
+                          provider.setSelectedDay(null),
+                        ),
+                      ),
+                      income: provider.totalIncome,
+                      spent: provider.totalExpenses,
+                      saved: saved / 100,
+                      protected: funds.protected / 100,
+                      net: (provider.balance * 100 - saved).round() / 100,
+                      netLabel: provider.selectedDay != null
+                          ? 'Day’s net'
+                          : CivilCalendar.display.sameMonth(
+                              currentMonth,
+                              clock.now(),
+                            )
+                          ? 'This month’s net'
+                          : 'Month’s net',
+                      perDay: provider.getAverageDailySpending(),
+                      balance: balances[currency] ?? 0,
+                      otherBalances: AppFormat.alsoCurrencyBalances(
+                        balances,
+                        currency,
+                      ),
+                      currencySymbol: currencySymbol,
+                      paymentBreakdown: paymentSplit == null
+                          ? null
+                          : _PaymentSplitStrip(
+                              key: const ValueKey('summary-payment-split'),
+                              cash:
+                                  (balances[currency] ?? 0) -
+                                  paymentSplit.online,
+                              online: paymentSplit.online,
+                              cashCount: cashCount,
+                              onlineCount: onlineCount,
+                              currencySymbol: currencySymbol,
+                            ),
                     ),
                   ),
-                  const SizedBox(height: AppSpacing.md),
-                  _FilterButtons(
-                    filter: provider.filter,
-                    onFilterChanged: (filter) => provider.filter = filter,
+                  _MoneySections(
+                    showInsights: showInsights,
+                    hasInsights: hasInsights,
+                    onSelect: (value) {
+                      SwipeActionRow.closeOpenRow();
+                      setState(() => _showInsights = value);
+                    },
                   ),
-                  const SizedBox(height: AppSpacing.sm),
-                  // ONE search UI, in the app bar. The inline field used to live
-                  // here too, and the dedicated view was added on top of it,
-                  // which meant two fields writing the same query.
-                  //
-                  // This list is not a search surface. It renders the month and
-                  // nothing else: the search screen owns the query, and when it
-                  // used to write that query into shared state the list followed
-                  // it out — leave search with nothing matching and the month was
-                  // replaced by "nothing matched", with no way back. A screen
-                  // that cannot be narrowed must not pretend it can be.
-
-                  // Anything still owed on a shared trip. Renders nothing when
-                  // there is none, which is the case on most days.
-                  const TripOutstandingCard(),
-                  // "Where did it go": the two breakdowns, stacked.
-                  //
-                  // Stacked, never side by side. At 360dp a row of two donuts is
-                  // about 165 pixels each and the donut alone is already 132 —
-                  // two of them would be unreadable rather than compact.
-                  if (breakdownPages.isNotEmpty) ...[
-                    const SizedBox(height: AppSpacing.md),
-                    const SectionHeader('Where did it go'),
-                    const SizedBox(height: AppSpacing.xs),
-                    // ONE card at a time, swiped.
-                    //
-                    // Stacked, the two breakdowns ate a screen and a half before
-                    // the ledger began, and the spending chart was pushed far
-                    // enough down that a month with eight spending categories
-                    // never showed one. Side by side is not an option either: at
-                    // 360dp a row of two donuts leaves about 165 pixels each and
-                    // the donut alone is already 132.
-                    //
-                    // A fixed-height pager cannot hold these two either. The card
-                    // measures 216 pixels plus 22 per category, so it needs 260
-                    // for a two-category month and 414 for all nine; one number
-                    // either clips a rich month or pads a poor one with two
-                    // hundred pixels of empty card. `SwipePages` takes its height
-                    // from the page it is showing, so neither can happen.
-                    SwipePages(
-                      labels: [for (final page in breakdownPages) page.$1],
-                      pages: [for (final page in breakdownPages) page.$2],
-                      // THE COUNT LABEL GETS OUT OF THE FAB'S WAY.
-                      //
-                      // The Add button floats bottom-RIGHT on a phone, and so
-                      // did "1 of 2 . Spending". The button comes BACK on a
-                      // scroll-up -- the moment the user is looking at the row --
-                      // and landed on it, hiding which page they were on. On the
-                      // left there is nothing floating.
-                      countOnTheLeft: true,
-                    ),
-                  ],
-                  // "When did it change": the three time series, one at a time.
-                  if (dailyTotals.isNotEmpty) ...[
-                    const SizedBox(height: AppSpacing.md),
-                    const SectionHeader('When did it change'),
-                    const SizedBox(height: AppSpacing.xs),
-                    // The pager fixes its own page height internally; wrapping it
-                    // in a SizedBox here would duplicate that number and go stale
-                    // the moment a chart's caption changed length.
-                    ChartPager(
-                      labels: const ['Heatmap', 'Daily', 'Balance', 'Weekly'],
-                      pages: [
-                        SpendingHeatmap(
-                          days: dailyTotals,
-                          currencySymbol: currencySymbol,
-                          // The day the filter is on, outlined, so the grid and
-                          // the day filter cannot disagree about what is being
-                          // looked at.
-                          highlightedDate: provider.selectedDay,
+                  for (final child in <Widget>[
+                    if (showInsights) ...[
+                      const SizedBox(height: AppSpacing.md),
+                      TransactionChartArea(
+                        expenseSegments: expenseSegments,
+                        incomeSegments: incomeSegments,
+                        currencySymbol: currencySymbol,
+                        dailyTotals: dailyTotals,
+                        highlightedDate: provider.selectedDay,
+                        onSelectDay: (day) => _applyDaySelection(
+                          ScaffoldMessenger.of(context),
+                          provider,
+                          provider.setSelectedDay(day),
                         ),
-                        DailyTotalsChart(
-                          days: dailyTotals,
-                          currencySymbol: currencySymbol,
-                          // So the chart marks the day the filter is on, instead
-                          // of showing a filtered day at the same weight as the
-                          // rest. On every page that has a day axis.
-                          highlightedDate: provider.selectedDay,
-                        ),
-                        CumulativeBalanceChart(
-                          days: dailyTotals,
-                          currencySymbol: currencySymbol,
-                        ),
-                        WeeklyTotalsChart(
-                          days: dailyTotals,
-                          currencySymbol: currencySymbol,
+                      ),
+                    ] else ...[
+                      if (hiddenSave != null &&
+                          !provider.isVisibleInCurrentView(hiddenSave)) ...[
+                        const SizedBox(height: AppSpacing.xs),
+                        HiddenByFilterBanner(
+                          message: _hiddenBannerMessage(provider, hiddenSave),
+                          actionLabel: _hiddenBannerAction(
+                            provider,
+                            hiddenSave,
+                          ),
+                          onAction: () =>
+                              _revealHiddenSave(provider, hiddenSave),
                         ),
                       ],
-                    ),
-                  ],
-                  if (transactions.isEmpty) ...[
-                    const SizedBox(height: AppSpacing.lg),
-                    // There is no "nothing matched" state HERE, and its absence
-                    // is the fix. This screen cannot be narrowed by a search any
-                    // more, so an empty list means the month really is empty,
-                    // and the one message that is true is the one below. Search
-                    // keeps its own "nothing matched" explanation, where the
-                    // search is visible and can be undone.
-                    EmptyState(
-                      icon: Icons.receipt_long_rounded,
-                      // A DAY IS A DIFFERENT QUESTION.
-                      //
-                      // The device opened this by tapping a day in the
-                      // calendar, choosing one with nothing on it, and being
-                      // told "No transactions yet — log your first expense for
-                      // October 2026". The user has thirty in that month. The
-                      // day filter chip was right above it saying the same
-                      // thing, so the empty state was arguing with the screen
-                      // it was on: the answer was about a day, not a month.
-                      title: provider.selectedDay != null
-                          ? 'Nothing on ${DateFormat.MMMd().format(provider.selectedDay!)}'
-                          : provider.filter == TransactionFilter.income
-                          ? 'No income recorded'
-                          : 'No transactions yet',
-                      message: provider.selectedDay != null
-                          ? 'That day is clear. Take the filter off to see the rest of ${DateFormat.yMMMM().format(currentMonth)}.'
-                          : provider.filter == TransactionFilter.income
-                          ? 'Add income to see it here.'
-                          : 'Log your first expense for ${DateFormat.yMMMM().format(currentMonth)} — it takes a few seconds.',
-                      // The action always opens the Expense/Income chooser now,
-                      // so the label must not promise a single type.
-                      actionLabel: 'Add transaction',
-                      onAction: () => AddTransactionSheet.show(context),
-                    ),
-                  ] else ...[
-                    const SizedBox(height: AppSpacing.md),
-                    SectionHeader(
-                      'Recent ${provider.filter == TransactionFilter.income
-                          ? 'income'
-                          : provider.filter == TransactionFilter.expenses
-                          ? 'expenses'
-                          : 'transactions'}',
-                      trailing: Text(
-                        '${transactions.length} this month',
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurfaceVariant,
+                      const TripOutstandingCard(),
+                      const SizedBox(height: AppSpacing.xs),
+                      if (_archivedCount > 0) ...[
+                        _ArchivedLedgerBanner(
+                          count: _archivedCount,
+                          onTap: () => _openArchived(context),
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                      ],
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _LedgerHeading(
+                            title:
+                                'Recent ${switch (provider.filter) {
+                                  TransactionFilter.income => 'income',
+                                  TransactionFilter.expenses => 'expenses',
+                                  TransactionFilter.all => 'entries',
+                                }}',
+                            count: provider.selectedDay != null
+                                ? '${transactions.length} on this day'
+                                : _monthCountLabel(
+                                    transactions.length,
+                                    currentMonth,
+                                  ),
+                          ),
+                          const SizedBox(height: AppSpacing.xs),
+                          // THE LEDGER FILTER, now directly under its heading and
+                          // over the list it filters. It still never narrows the
+                          // charts above: the graphs carousel keeps its own
+                          // Expenses/Income sub-tabs.
+                          SlideSegmented(
+                            key: const ValueKey('ledger-filters'),
+                            labels: const ['All', 'Expenses', 'Income'],
+                            selectedIndex: provider.filter.index,
+                            onChanged: (index) => provider.filter =
+                                TransactionFilter.values[index],
+                            height: 48,
+                            labelSize: 14,
+                            outerRadius: 16,
+                            indicatorRadius: 12,
+                            indicatorKey: const ValueKey(
+                              'ledger-filter-indicator',
                             ),
+                            segmentKeys: const [
+                              ValueKey('ledger-filter-all'),
+                              ValueKey('ledger-filter-expenses'),
+                              ValueKey('ledger-filter-income'),
+                            ],
+                          ),
+                          // THE LEDGER FADES BETWEEN FILTERS.
+                          //
+                          // The rows under the chips answer a different question
+                          // after a tap, so the whole block cross-fades in 200ms
+                          // and each row slides its 8dp into place on a 20ms
+                          // stagger (capped at eight, which is all that is
+                          // legible at once).
+                          AnimatedSwitcher(
+                            duration: AppMotion.enabled(context)
+                                ? const Duration(milliseconds: 200)
+                                : Duration.zero,
+                            switchInCurve: Curves.easeOutCubic,
+                            switchOutCurve: Curves.easeOutCubic,
+                            child: transactions.isEmpty
+                                ? KeyedSubtree(
+                                    key: ValueKey(
+                                      'ledger-empty-${provider.filter.name}',
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        const SizedBox(height: AppSpacing.md),
+                                        // There is no "nothing matched" state
+                                        // HERE, and its absence is the fix. This
+                                        // screen cannot be narrowed by a search
+                                        // any more, so an empty list means the
+                                        // month really is empty, and the one
+                                        // message that is true is the one below.
+                                        EmptyState(
+                                          icon: Icons.receipt_long_rounded,
+                                          // A DAY IS A DIFFERENT QUESTION.
+                                          title: provider.selectedDay != null
+                                              ? 'Nothing on ${displayDay(provider.selectedDay!, DateFormat.MMMd(), year: false)}'
+                                              : provider.filter ==
+                                                    TransactionFilter.income
+                                              ? 'No income recorded'
+                                              : provider.filter ==
+                                                    TransactionFilter.expenses
+                                              ? 'No expenses recorded'
+                                              : 'No transactions yet',
+                                        ),
+                                      ],
+                                    ),
+                                  )
+                                : KeyedSubtree(
+                                    key: ValueKey(
+                                      'ledger-${provider.filter.name}',
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        const SizedBox(height: AppSpacing.xs),
+                                        for (
+                                          var i = 0;
+                                          i < rows.length &&
+                                              i < _LedgerReveal._maxStaggered;
+                                          i++
+                                        )
+                                          _LedgerReveal(
+                                            key: ValueKey(
+                                              'ledger-reveal-${provider.filter.name}-$i',
+                                            ),
+                                            index: i,
+                                            child: rows[i],
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                          ),
+                        ],
                       ),
+                      // Let ListView mount the rest on demand. Keep only the
+                      // staggered entrance in the filter transition above.
+                      ...rows.skip(_LedgerReveal._maxStaggered),
+                    ],
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md,
+                      ),
+                      child: child,
                     ),
-                    const SizedBox(height: AppSpacing.xs),
-                    ..._groupTransactions(transactions),
-                  ],
                 ],
               ),
             ),
           );
         },
       ),
-      // RULE (a), applied from ONE decision and not per call site: when the list
-      // is empty the EmptyState carries the action and the FAB is hidden; the
-      // moment there is a row the FAB comes back.
-      //
-      // Both used to be on screen at once on an empty list -- the FAB
-      // unconditionally, plus the empty state's own button -- so the same action
-      // appeared twice in different shapes and the screen read as broken. The
-      // FAB returns as soon as there is something to add to.
-      floatingActionButton:
-          _fabVisible &&
-              context.select<TransactionProvider, bool>(
-                (p) => p.transactions.isNotEmpty,
-              )
-          ? FloatingActionButton.extended(
-              onPressed: () {
-                HapticFeedback.lightImpact();
-                AddTransactionSheet.show(context);
-              },
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Add'),
-            )
-          : null,
     );
   }
-
-  /// The breakdown cards worth showing, as (label, card) pairs.
-  ///
-  /// A type the user has filtered OUT is not offered as a page, so the pager
-  /// never has a page that is present but permanently empty — and with one type
-  /// left there is nothing to swipe to, so [SwipePages] simply shows it.
-  ///
-  /// Each card carries its own raised surface and is deliberately NOT wrapped in
-  /// another: that would be a card inside a card, with two borders and two
-  /// shadows' worth of padding.
-  List<(String, Widget)> _breakdownPages(
-    TransactionProvider provider, {
-    required String currencySymbol,
-  }) => [
-    if (_expenseSegments(provider).isNotEmpty &&
-        provider.filter != TransactionFilter.income)
-      (
-        'Spending',
-        SpendBreakdownCard(
-          title: 'Spending by category',
-          segments: _expenseSegments(provider),
-          currencySymbol: currencySymbol,
-        ),
-      ),
-    if (_incomeSegments(provider).isNotEmpty &&
-        provider.filter != TransactionFilter.expenses)
-      (
-        'Income',
-        SpendBreakdownCard(
-          title: 'Income by category',
-          segments: _incomeSegments(provider),
-          currencySymbol: currencySymbol,
-        ),
-      ),
-  ];
 
   /// Expense breakdown, resolved to real expense categories.
   ///
@@ -372,19 +521,22 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   /// a different custom name ("Coffee", "Groceries"), so they arrive here as
   /// separate segments that match the transaction tiles. Picking a single name
   /// for the whole bucket is what used to make the chart disagree with them.
-  List<BreakdownSegment> _expenseSegments(TransactionProvider provider) {
+  ///
+  /// NOT narrowed by the type chips: the pager shows both directions of the
+  /// month whatever the ledger is filtered to.
+  List<CategoryBarSegment> _expenseSegments(TransactionProvider provider) {
     return provider
         .getSpendingBreakdownSlices()
         .map(
-          (slice) => BreakdownSegment(meta: slice.meta, amount: slice.amount),
+          (slice) => CategoryBarSegment(meta: slice.meta, amount: slice.amount),
         )
         .toList(growable: false);
   }
 
   /// Income breakdown, keyed by income category id so metadata resolves.
-  List<BreakdownSegment> _incomeSegments(TransactionProvider provider) {
+  List<CategoryBarSegment> _incomeSegments(TransactionProvider provider) {
     return provider.getIncomeBreakdown().map((entry) {
-      return BreakdownSegment(
+      return CategoryBarSegment(
         meta: CategoryRegistry.metaForIncome(entry.key),
         amount: entry.value,
       );
@@ -418,7 +570,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       context: context,
       isScrollControlled: true,
       builder: (sheetContext) => _DayPickerSheet(
-        initialMonth: provider.currentMonth ?? DateTime.now(),
+        initialMonth: provider.currentMonth ?? clock.now(),
         selectedDay: provider.selectedDay,
         daysWithData: provider.daysWithTransactions,
       ),
@@ -443,9 +595,8 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     // Non-null only for [DayPickResult.day], which is the only branch left here.
     if (day == null) return;
     final loaded = provider.currentMonth;
-    if (loaded != null &&
-        (day.year != loaded.year || day.month != loaded.month)) {
-      await provider.loadTransactionsForMonth(day.year, day.month);
+    if (loaded != null && !CivilCalendar.display.sameMonth(loaded, day)) {
+      await provider.loadMonthContaining(day);
     }
     if (!context.mounted) return;
     _applyDaySelection(messenger, provider, provider.setSelectedDay(day));
@@ -464,7 +615,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   ) {
     final message = switch (outcome) {
       DayOutsideLoadedMonth(:final loadedMonth) =>
-        'That day is in ${DateFormat.yMMMM().format(loadedMonth)}, which is not '
+        'That day is in ${CivilCalendar.display.range(loadedMonth)}, which is not '
             'the month on screen.',
       DayInTheFuture() => 'That day has not happened yet.',
       DayAlreadySelected() => 'Already showing that day.',
@@ -477,8 +628,153 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  List<Widget> _groupTransactions(List<Transaction> transactions) {
-    final sorted = [...transactions]..sort((a, b) => b.date.compareTo(a.date));
+  // ===== explaining a save the view cannot show (B4) =====
+
+  /// True when the All/Expenses/Income chip itself excludes [row].
+  bool _typeFilterHides(TransactionFilter filter, Transaction row) =>
+      switch (filter) {
+        TransactionFilter.all => false,
+        TransactionFilter.expenses => !row.isExpense,
+        TransactionFilter.income => !row.isIncome,
+      };
+
+  /// True when [row] belongs to a month other than the one on screen.
+  bool _otherMonth(TransactionProvider provider, Transaction row) {
+    final month = provider.currentMonth;
+    return !CivilCalendar.display.sameMonth(month, row.date);
+  }
+
+  /// The banner copy: what is hiding the row, and that it exists at all.
+  ///
+  /// The chip case is phrased exactly as the spec's example — `1 transaction
+  /// hidden by the Income filter` — because naming the chip is what turns a
+  /// mysterious empty list into a toggle the user can read.
+  String _hiddenBannerMessage(TransactionProvider provider, Transaction row) {
+    if (_otherMonth(provider, row) && !_typeFilterHides(provider.filter, row)) {
+      // The row's own month, but the SAME phrasing the SnackBar uses: "saved
+      // in September" read as a double verb and answered the wrong question —
+      // the save happened NOW, the row BELONGS to September.
+      return '1 transaction hidden — it belongs to ${CivilCalendar.display.range(row.date, year: false)}';
+    }
+    return '1 transaction ${_hiddenReason(provider, row)}';
+  }
+
+  /// The banner's action: what the one tap will do.
+  String _hiddenBannerAction(TransactionProvider provider, Transaction row) {
+    if (_typeFilterHides(provider.filter, row)) return 'Show all';
+    if (_otherMonth(provider, row)) {
+      return 'Open ${CivilCalendar.display.range(row.date, year: false)}';
+    }
+    return 'Show ${displayDay(row.date, DateFormat.MMMd(), year: false)}';
+  }
+
+  /// Why the row is not on screen, phrased for a one-line explanation.
+  String _hiddenReason(TransactionProvider provider, Transaction row) {
+    if (_typeFilterHides(provider.filter, row)) {
+      return 'hidden by the ${_filterName(provider.filter)} filter';
+    }
+    if (provider.selectedDay != null && !_otherMonth(provider, row)) {
+      return 'hidden by the day filter';
+    }
+    if (_otherMonth(provider, row)) {
+      // "saved in <month>" repeated the verb of the sentence it was glued
+      // onto (`Expense saved for Sep 5 — saved in September`); a reason the
+      // reader answers with a second name is stated as belonging.
+      return 'it belongs to ${CivilCalendar.display.range(row.date, year: false)}';
+    }
+    return 'hidden by the current view';
+  }
+
+  String _filterName(TransactionFilter filter) => switch (filter) {
+    TransactionFilter.income => 'Income',
+    TransactionFilter.expenses => 'Expenses',
+    TransactionFilter.all => 'all',
+  };
+
+  /// The one-shot SnackBar: the row was saved, here is why you cannot see it.
+  void _announceHiddenSave(TransactionProvider provider, Transaction row) {
+    final kind = row.isExpense ? 'Expense' : 'Income';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          duration: AppSnackBar.duration,
+          content: Text(
+            '$kind saved for ${displayDay(row.date, DateFormat.MMMd(), year: false)} — '
+            '${_hiddenReason(provider, row)}',
+          ),
+          action: SnackBarAction(
+            label: _otherMonth(provider, row)
+                ? 'Open ${CivilCalendar.display.range(row.date, year: false)}'
+                : 'Show',
+            onPressed: () => _revealHiddenSave(provider, row),
+          ),
+        ),
+      );
+  }
+
+  /// Brings the just-saved row back on screen, doing everything it takes.
+  ///
+  /// One action performing every step — clear the type chip, clear the day
+  /// filter, move to the row's month — so "Show all" on a September row
+  /// cannot clear the chips and leave the row still off screen. The month
+  /// move is a READ of another month, never a write, so it is safe to run
+  /// straight from a tap or a SnackBar action.
+  Future<void> _revealHiddenSave(
+    TransactionProvider provider,
+    Transaction row,
+  ) async {
+    if (provider.filter != TransactionFilter.all) {
+      provider.filter = TransactionFilter.all;
+    }
+    final day = provider.selectedDay;
+    if (day != null &&
+        (day.year != row.date.year ||
+            day.month != row.date.month ||
+            day.day != row.date.day)) {
+      // Cleared rather than re-pointed at the row's day: the point is that
+      // nothing hides the row any more, and a whole month is the honest
+      // default view. `setSelectedDay` also refuses days outside the loaded
+      // month, so loading first and selecting after would be two coupled
+      // steps where one clear is enough.
+      provider.setSelectedDay(null);
+    }
+    if (_otherMonth(provider, row)) {
+      await provider.loadMonthContaining(row.date);
+    }
+  }
+
+  List<Widget> _groupTransactions(
+    List<Transaction> transactions,
+    Currency currency,
+  ) {
+    final sorted = transactionsNewestFirst(transactions);
+
+    // The day's signed NET, summed once for the header that names the day.
+    // Expense rows are negative, income rows positive, so the header states the
+    // same number the rows under it add up to: a spend-only day is an outflow,
+    // an income-only day is money in, and a mixed day is its net. Totalled from
+    // the same sorted list that is about to be grouped, so header and rows
+    // cannot disagree.
+    final dayNet = <DateTime, Map<Currency, double>>{};
+    for (final transaction in sorted) {
+      final day = DateTime(
+        transaction.date.year,
+        transaction.date.month,
+        transaction.date.day,
+      );
+      final signed = transaction.isExpense
+          ? -transaction.amount
+          : transaction.amount;
+      final totals = dayNet.putIfAbsent(day, () => {});
+      totals.update(
+        transaction.currencyOr(currency),
+        (sum) => sum + signed,
+        ifAbsent: () => signed,
+      );
+    }
+
     final widgets = <Widget>[];
     DateTime? lastDay;
 
@@ -490,62 +786,197 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       );
       if (day != lastDay) {
         lastDay = day;
+        final totals = dayNet[day]!;
+        final firstCurrency = totals.containsKey(currency)
+            ? currency
+            : totals.keys.first;
         widgets.add(
-          Padding(
-            // The header belongs to its day, not to its position: adding a
-            // transaction to an earlier day shifts every header underneath,
-            // and an unkeyed child is then rebuilt from scratch rather than
-            // moved.
+          // THE DAY: date left, the day's signed net right, no leader.
+          // Keyed so adding a transaction to an earlier day cannot make the
+          // header under it rebuild as a different day.
+          TransactionDayHeader(
             key: ValueKey<String>('day-${day.toIso8601String()}'),
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.xxs,
-              AppSpacing.sm,
-              0,
-              AppSpacing.xxs,
-            ),
-            child: Text(
-              _dayLabel(day),
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.4,
-                color: Colors.grey.shade700,
-              ),
-            ),
+            label: _dayLabel(day),
+            horizontalPadding: 0,
+            total: totals[firstCurrency]!,
+            currencySymbol: firstCurrency.symbol,
+            additionalTotals: [
+              for (final entry in totals.entries)
+                if (entry.key != firstCurrency)
+                  (amount: entry.value, symbol: entry.key.symbol),
+            ],
           ),
         );
       }
       widgets.add(
-        // Stable identity for a row that moves: a new transaction, a delete or
-        // a month change all reorder this list.
-        _TransactionTile(
-          key: ValueKey<String>(transaction.id),
-          transaction: transaction,
+        Builder(
+          key: ValueKey('ledger-entry-${transaction.id}'),
+          builder: (_) {
+            final title = _rowTitle(transaction);
+            final tile = SwipeActionRow(
+              // Stable identity for a row that moves: a new transaction, a delete or
+              // a month change all reorder this list. The inner row keeps the id key
+              // the existing tests and print-in animation look up.
+              key: ValueKey<String>('swipe-wrapper-${transaction.id}'),
+              id: transaction.id,
+              title: title,
+              onDetail: () => _openTransaction(context, transaction),
+              onArchive: () => _archiveTransaction(context, transaction),
+              onDelete: () => _trashTransaction(context, transaction),
+              child: TransactionRow(
+                key: ValueKey<String>(transaction.id),
+                transaction: transaction,
+                currencySymbol: currency.symbol,
+                title: title,
+                meta: _rowMeta(transaction),
+                onTap: () => _openTransaction(context, transaction),
+                horizontalPadding: 0,
+              ),
+            );
+            return transaction.id == _printInId
+                ? PrintInRow(
+                    key: ValueKey<String>('print-in-${transaction.id}'),
+                    // Drop the mark once it has played, so scrolling this row out
+                    // of the lazy list and back cannot replay it — and a later
+                    // save of a different row still gets its own entrance.
+                    onFinished: () {
+                      if (_printInId == transaction.id) {
+                        setState(() => _printInId = null);
+                      }
+                    },
+                    child: tile,
+                  )
+                : tile;
+          },
         ),
       );
     }
     return widgets;
   }
 
+  /// The row's title: a real description, or the category when the form
+  /// stored the category name in an empty description.
+  String _rowTitle(Transaction transaction) {
+    final description = transaction.description.trim();
+    final meta = transaction.categoryMeta;
+    final hasRealDescription =
+        description.isNotEmpty &&
+        description.toLowerCase() != meta.name.trim().toLowerCase();
+    return hasRealDescription ? description : meta.name;
+  }
+
+  /// The row's second line, in prose order and without middle dots.
+  String _rowMeta(Transaction transaction) {
+    final meta = transaction.categoryMeta;
+    final description = transaction.description.trim();
+    final hasRealDescription =
+        description.isNotEmpty &&
+        description.toLowerCase() != meta.name.trim().toLowerCase();
+    final locationName = transaction.locationId == null
+        ? null
+        : context
+              .read<LocationProvider>()
+              .getLocationById(transaction.locationId!)
+              ?.name;
+    return [
+      if (hasRealDescription) meta.name,
+      AppFormat.time(transaction.date),
+      ?locationName,
+    ].join(', ');
+  }
+
+  void _openTransaction(BuildContext context, Transaction transaction) {
+    // Tapping another row is a tap outside the open tray; the static notifier
+    // closes it before this route pushes.
+    SwipeActionRow.closeOpenRow();
+    final route = switch (transaction) {
+      Expense expense => MaterialPageRoute<void>(
+        builder: (_) => ExpenseDetailScreen(expense: expense),
+      ),
+      Income income => MaterialPageRoute<void>(
+        builder: (_) => IncomeDetailScreen(income: income),
+      ),
+    };
+    Navigator.of(context).push(route);
+  }
+
+  /// Opens the archive and re-reads its count on the way back, because a
+  /// restore there is what makes the banner disappear.
+  Future<void> _openArchived(BuildContext context) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ArchivedTransactionsScreen(),
+      ),
+    );
+    await _loadArchivedCount();
+  }
+
+  /// Archives [transaction] and offers the one tap back.
+  Future<void> _archiveTransaction(
+    BuildContext context,
+    Transaction transaction,
+  ) async {
+    final provider = context.read<TransactionProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+    final archived = await provider.archiveTransaction(transaction.id);
+    if (!context.mounted || !archived) return;
+    // Refresh the banner without making the Undo wait on a storage count.
+    unawaited(_loadArchivedCount());
+
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('"${_rowTitle(transaction)}" archived.'),
+          behavior: SnackBarBehavior.floating,
+          duration: AppSnackBar.duration,
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () => provider.unarchiveTransaction(transaction.id),
+          ),
+        ),
+      );
+  }
+
+  /// Moves [transaction] to the trash and offers the one tap back.
+  Future<void> _trashTransaction(
+    BuildContext context,
+    Transaction transaction,
+  ) async {
+    final provider = context.read<TransactionProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+    final moved = await provider.moveToTrash(transaction.id);
+    if (!context.mounted || !moved) return;
+    unawaited(_loadArchivedCount());
+
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('"${_rowTitle(transaction)}" moved to trash.'),
+          behavior: SnackBarBehavior.floating,
+          duration: AppSnackBar.duration,
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () => provider.restoreFromTrash(transaction.id),
+          ),
+        ),
+      );
+  }
+
   String _dayLabel(DateTime day) {
-    final now = DateTime.now();
+    final now = clock.now();
     final today = DateTime(now.year, now.month, now.day);
     final diff = today.difference(day).inDays;
     if (diff == 0) return 'Today';
     if (diff == 1) return 'Yesterday';
-    return DateFormat.yMMMd().format(day);
+    // MMMd, not yMMMd: the year was never the useful part of a day header on
+    // the month you are already browsing, and "Nov 18, 2026" ellipsized to
+    // "Nov 18, ..." at 1.3x. The month view above states the year.
+    return displayDay(day, DateFormat.MMMd(), year: false);
   }
 }
 
-/// The one line that gets to the budgets screen.
-///
-/// Carries the month's total spend, read through the provider's accessor, and
-/// nothing else.
-///
-/// Deliberately does NOT also count the overspent budgets. It could, but that
-/// means rebuilding a [BudgetStatus] per limit here — a second place the
-/// near-limit and overspend thresholds live, free to drift from the budgets
-/// screen's copy. The count belongs where the limits are, one tap away.
 /// "Jump to a day", navigable across months.
 ///
 /// The picker's OWN header does the navigating: [CalendarDatePicker] renders a
@@ -562,6 +993,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
 /// outside it: "jump to the 12th", with the 12th in another month, was
 /// unanswerable, and the build before that drew chevrons that did nothing at
 /// all.
+
 class _DayPickerSheet extends StatefulWidget {
   const _DayPickerSheet({
     required this.initialMonth,
@@ -604,7 +1036,7 @@ class _DayPickerSheetState extends State<_DayPickerSheet> {
     final daysWithData = widget.daysWithData;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final now = DateTime.now();
+    final now = clock.now();
 
     final first = AppDateWindow.monthFloor(now);
     // Today, not the end of the month: a transaction cannot have been recorded
@@ -616,7 +1048,7 @@ class _DayPickerSheetState extends State<_DayPickerSheet> {
     // [firstDate, lastDate] asserts, and a month older than the floor is exactly
     // the case that reaches here.
     final initial = _clampTo(
-      selectedDay ?? DateTime(initialMonth.year, initialMonth.month, 1),
+      selectedDay ?? CivilCalendar.display.window(initialMonth).start,
       first,
       last,
     );
@@ -666,24 +1098,31 @@ class _DayPickerSheetState extends State<_DayPickerSheet> {
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-                child: CalendarDatePicker(
-                  key: const ValueKey('day-picker-calendar'),
-                  initialDate: _pending ?? initial,
-                  firstDate: first,
-                  lastDate: last,
-                  // SELECTS, DOES NOT CLOSE.
-                  //
-                  // `onDateChanged` used to pop the sheet, so a single tap both
-                  // chose a day and dismissed the thing you choose it in -- and
-                  // one stray tap on a grid of thirty cells silently narrowed
-                  // the whole month. The day is now HELD, shown above, and
-                  // applied by the button, so choosing is a separate act from
-                  // committing and a mis-tap costs nothing.
-                  onDateChanged: (day) {
-                    HapticFeedback.selectionClick();
-                    setState(() => _pending = day);
-                  },
-                ),
+                child: CivilCalendar.display == CivilCalendar.bs
+                    ? NepaliPicker(
+                        initial: _pending ?? initial,
+                        first: first,
+                        last: last,
+                        onSelected: (day) => setState(() => _pending = day),
+                      )
+                    : CalendarDatePicker(
+                        key: const ValueKey('day-picker-calendar'),
+                        initialDate: _pending ?? initial,
+                        firstDate: first,
+                        lastDate: last,
+                        // SELECTS, DOES NOT CLOSE.
+                        //
+                        // `onDateChanged` used to pop the sheet, so a single tap both
+                        // chose a day and dismissed the thing you choose it in -- and
+                        // one stray tap on a grid of thirty cells silently narrowed
+                        // the whole month. The day is now HELD, shown above, and
+                        // applied by the button, so choosing is a separate act from
+                        // committing and a mis-tap costs nothing.
+                        onDateChanged: (day) {
+                          AppHaptics.select();
+                          setState(() => _pending = day);
+                        },
+                      ),
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(
@@ -705,7 +1144,7 @@ class _DayPickerSheetState extends State<_DayPickerSheet> {
                     child: Text(
                       _pending == null
                           ? 'Pick a day'
-                          : 'Show ${DateFormat.yMMMMd().format(_pending!)}',
+                          : 'Show ${displayDay(_pending!, DateFormat.yMMMMd())}',
                     ),
                   ),
                 ),
@@ -739,6 +1178,425 @@ class _DayPickerSheetState extends State<_DayPickerSheet> {
     if (value.isBefore(lo)) return lo;
     if (value.isAfter(hi)) return hi;
     return value;
+  }
+}
+
+class _LedgerSummary extends StatelessWidget {
+  final bool active;
+  final ValueListenable<int> recorded;
+  final int idleDays;
+  const _LedgerSummary({
+    required this.idleDays,
+    required this.recorded,
+    required this.active,
+    required this.monthSwitcher,
+    required this.count,
+    required this.through,
+    required this.income,
+    required this.spent,
+    required this.net,
+    required this.netLabel,
+    required this.saved,
+    required this.protected,
+    required this.perDay,
+    required this.balance,
+    required this.otherBalances,
+    required this.currencySymbol,
+    this.paymentBreakdown,
+  });
+
+  final Widget monthSwitcher;
+  final int count;
+  final DateTime through;
+  final double income;
+  final double spent;
+  final double net;
+  final String netLabel;
+  final double saved, protected;
+  final double perDay;
+  final double balance;
+  final String otherBalances;
+  final String currencySymbol;
+  final Widget? paymentBreakdown;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    final roles = DesignRoles.of(context);
+    final preferences = context.watch<SettingsProvider?>();
+    final stock =
+        preferences != null &&
+            preferences.matchReceipt &&
+            preferences.themeFile == null
+        ? preferences.palette
+        : null;
+    final colours = ReceiptColours.resolve(
+      scheme,
+      palette: stock,
+      imported:
+          preferences?.matchReceipt == true && preferences?.themeFile != null,
+      customPaper: preferences?.themeFile?.roles(theme.brightness)['receipt'],
+      lightGruvbox: preferences?.lightGruvboxPaper ?? false,
+    );
+    final band = colours.paper;
+    final ink = colours.ink;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Column(
+          key: const ValueKey('summary-period'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: ReceiptPrinter(
+                recorded: recorded,
+                idleDays: idleDays,
+                active: active,
+                housing: colours.housing,
+                child: Material(
+                  key: const ValueKey('summary-balance-band'),
+                  color: band,
+                  child: ReceiptLayout(
+                    palette: stock,
+                    ink: ink,
+                    paper: band,
+                    monthSwitcher: monthSwitcher,
+                    entries: count == 1 ? '1 entry' : '$count entries',
+                    through:
+                        'Through ${displayDay(through, DateFormat("d MMM"))}',
+                    netLabel: saved == 0 ? netLabel : 'After savings',
+                    net: net,
+                    symbol: currencySymbol,
+                    rows: [
+                      (
+                        'Income',
+                        AppFormat.money(income, symbol: currencySymbol),
+                      ),
+                      (
+                        'Spent',
+                        '${spent > 0 ? "− " : ""}${AppFormat.money(spent, symbol: currencySymbol)}',
+                      ),
+                      if (saved != 0)
+                        (
+                          saved > 0 ? 'Saved' : 'From savings',
+                          '${saved > 0 ? "−" : "+"} ${AppFormat.money(saved.abs(), symbol: currencySymbol)}',
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.md,
+                vertical: AppSpacing.xs,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text('Per day', style: AppType.label(scheme)),
+                  ),
+                  Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: AmountText(
+                        perDay,
+                        role: AmountRole.row,
+                        symbol: currencySymbol,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Divider(height: 1, color: roles.line),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        protected > 0 ? 'Everyday balance' : 'All-time balance',
+                        style: AppType.label(scheme),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: AmountText(
+                          balance - protected,
+                          key: const ValueKey('summary-actual-balance'),
+                          role: AmountRole.metric,
+                          tone: balance - protected < 0
+                              ? AmountTone.negative
+                              : AmountTone.primary,
+                          symbol: currencySymbol,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (otherBalances.isNotEmpty) ...[
+                Text(otherBalances, style: AppType.meta(scheme)),
+                const SizedBox(height: AppSpacing.xs),
+              ],
+              if (protected > 0 && paymentBreakdown != null)
+                Text(
+                  'Cash and online totals include savings.',
+                  style: AppType.meta(scheme),
+                ),
+              if (paymentBreakdown != null) ...[
+                paymentBreakdown!,
+                const SizedBox(height: AppSpacing.xs),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _MoneySections extends StatelessWidget {
+  const _MoneySections({
+    required this.showInsights,
+    required this.hasInsights,
+    required this.onSelect,
+  });
+
+  final bool showInsights;
+  final bool hasInsights;
+  final ValueChanged<bool> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final roles = DesignRoles.of(context);
+    final style = TextButton.styleFrom(
+      minimumSize: const Size(48, 48),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxs),
+      textStyle: AppType.label(scheme),
+      shape: const RoundedRectangleBorder(),
+    );
+
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 370;
+    final inset = compact ? 4.0 : AppSpacing.md;
+    final short =
+        width - 2 * inset - 4 * 48 <
+        MediaQuery.textScalerOf(context).scale(150);
+
+    Widget tab({required bool insights, required String label}) {
+      final selected = insights == showInsights;
+      return Expanded(
+        flex: short ? (insights ? 5 : 4) : (insights ? 3 : 2),
+        child: Semantics(
+          selected: selected,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  width: 3,
+                  color: selected ? roles.primary : Colors.transparent,
+                ),
+              ),
+            ),
+            child: TextButton(
+              key: ValueKey(
+                insights ? 'transactions-insights' : 'transactions-ledger',
+              ),
+              style: style.copyWith(
+                foregroundColor: WidgetStateProperty.resolveWith((states) {
+                  if (states.contains(WidgetState.disabled)) {
+                    return roles.sub.withValues(alpha: 0.6);
+                  }
+                  return selected ? roles.text : roles.sub;
+                }),
+              ),
+              onPressed: insights && !hasInsights
+                  ? null
+                  : () {
+                      if (!selected) onSelect(insights);
+                    },
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  short && insights ? 'Insights' : label,
+                  maxLines: 1,
+                  semanticsLabel: label,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: inset),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: roles.line)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            tab(insights: false, label: 'Ledger'),
+            tab(insights: true, label: 'View insights'),
+            IconButton(
+              tooltip: 'Money plan',
+              onPressed: () => MoneyPlanScreen.open(context),
+              icon: const Icon(Icons.account_balance_wallet_outlined, size: 21),
+            ),
+            IconButton(
+              tooltip: 'Categories',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const CategoryManagementScreen(),
+                ),
+              ),
+              icon: const Icon(Icons.category_outlined, size: 21),
+            ),
+            IconButton(
+              key: const ValueKey('transactions-budgets'),
+              tooltip: 'Budgets & savings',
+              onPressed: () => BudgetsScreen.open(context),
+              icon: const Icon(Icons.savings_outlined, size: 21),
+            ),
+            const DebtShortcut(),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LedgerMetric extends StatelessWidget {
+  const _LedgerMetric({
+    super.key,
+    required this.label,
+    required this.amount,
+    required this.currencySymbol,
+  });
+
+  final String label;
+  final double amount;
+  final String currencySymbol;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: theme.textTheme.bodySmall),
+        const SizedBox(height: AppSpacing.xxs),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: AmountText(
+            amount,
+            role: AmountRole.row,
+            symbol: currencySymbol,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// Ledger windows are Gregorian even when the displayed range is in BS.
+String _monthCountLabel(int count, DateTime month) {
+  final now = clock.now();
+  return CivilCalendar.display.sameMonth(month, now)
+      ? '$count this month'
+      : '$count in ${CivilCalendar.display.range(month, year: false)}';
+}
+
+class _LedgerHeading extends StatelessWidget {
+  const _LedgerHeading({required this.title, required this.count});
+
+  final String title;
+  final String count;
+
+  @override
+  Widget build(BuildContext context) {
+    final type = Theme.of(context).textTheme;
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: AppSpacing.sm,
+      runSpacing: AppSpacing.xxs,
+      children: [
+        Semantics(header: true, child: Text(title, style: type.titleLarge)),
+        Text(count, style: type.bodySmall),
+      ],
+    );
+  }
+}
+
+/// The payment buckets belong with the all-time balance. A tie keeps cash
+/// first, and the predominant method has room for a longer amount.
+class _PaymentSplitStrip extends StatelessWidget {
+  const _PaymentSplitStrip({
+    super.key,
+    required this.cash,
+    required this.online,
+    required this.cashCount,
+    required this.onlineCount,
+    required this.currencySymbol,
+  });
+
+  final double cash;
+  final double online;
+  final int cashCount;
+  final int onlineCount;
+  final String currencySymbol;
+
+  @override
+  Widget build(BuildContext context) {
+    final onlineDominant = onlineCount > cashCount;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          flex: 7,
+          child: _LedgerMetric(
+            key: ValueKey(onlineDominant ? 'summary-online' : 'summary-cash'),
+            label: onlineDominant ? 'Online' : 'Cash',
+            amount: onlineDominant ? online : cash,
+            currencySymbol: currencySymbol,
+          ),
+        ),
+        const SizedBox(width: AppSpacing.xs),
+        Expanded(
+          flex: 3,
+          child: KeyedSubtree(
+            key: const ValueKey('summary-payment-tag'),
+            child: _LedgerMetric(
+              key: ValueKey(onlineDominant ? 'summary-cash' : 'summary-online'),
+              label: onlineDominant ? 'Cash' : 'Online',
+              amount: onlineDominant ? cash : online,
+              currencySymbol: currencySymbol,
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }
 
@@ -787,15 +1645,10 @@ class _ErrorState extends StatelessWidget {
   }
 }
 
-class _MonthSummaryCard extends StatelessWidget {
-  const _MonthSummaryCard({
+/// The month name opens the day picker. The two arrows browse months.
+class _MonthSwitcher extends StatelessWidget {
+  const _MonthSwitcher({
     required this.month,
-    required this.totalIncome,
-    required this.totalExpenses,
-    required this.balance,
-    required this.averageDaily,
-    required this.currencySymbol,
-    required this.count,
     required this.onPrevious,
     required this.onNext,
     required this.canGoPrevious,
@@ -806,379 +1659,174 @@ class _MonthSummaryCard extends StatelessWidget {
   });
 
   final DateTime month;
-  final double totalIncome;
-  final double totalExpenses;
-  final double balance;
-  final double averageDaily;
-  final String currencySymbol;
-  final int count;
   final VoidCallback onPrevious;
   final VoidCallback onNext;
-
-  /// Whether each chevron has somewhere to go. False disables it rather than
-  /// hiding it, so the boundary is visible instead of mysterious.
   final bool canGoPrevious;
   final bool canGoNext;
-
-  /// Opens the day picker.
   final VoidCallback onPickDay;
-
-  /// Non-null when the view is narrowed to a single day; shown as a chip the
-  /// user can dismiss to get the whole month back.
   final String? selectedDayLabel;
   final VoidCallback onClearDay;
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    final colorScheme = Theme.of(context).colorScheme;
+    final ink = DefaultTextStyle.of(context).style.color!;
+    final iconStyle = IconButton.styleFrom(
+      foregroundColor: ink,
+      disabledForegroundColor: ink.withValues(alpha: 0.4),
+      minimumSize: const Size(48, 48),
+    );
 
-    // The month summary is the single most important element on this screen, so
-    // it is the screen's one accent surface. Everything below it is raised or
-    // flat, which is what makes it read as the headline.
-    return AppSurface(
-      tier: AppSurfaceTier.accent,
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              // Fixed-width rather than a bare IconButton. A Material IconButton
-              // claims 48x48 minimum, which is 96 of the 296 available at 360dp
-              // before the month name gets anything — and it overflowed the row
-              // by a pixel, which no test caught because no test ever rendered
-              // this screen at 360dp. The month label itself is the big tap
-              // target; these are just affordances either side of it.
-              SizedBox(
-                width: AppSpacing.xl + AppSpacing.sm,
-                height: AppSpacing.xl + AppSpacing.sm,
-                child: IconButton(
-                  key: const ValueKey('month-previous'),
-                  tooltip: canGoPrevious ? 'Previous month' : 'Earliest month',
-                  onPressed: canGoPrevious ? onPrevious : null,
-                  padding: EdgeInsets.zero,
-                  icon: const Icon(Icons.chevron_left_rounded),
-                ),
-              ),
-              // Tappable, because the month header is the natural place to reach
-              // for a day. It used to be a plain Text.
-              Expanded(
-                child: TextButton(
-                  onPressed: onPickDay,
-                  style: TextButton.styleFrom(
-                    foregroundColor: colorScheme.onPrimaryContainer,
-                    // A zero minimum width, and no horizontal padding. Without
-                    // this Material gives the button an intrinsic width the row
-                    // cannot shrink past, and at 360dp the month name is pushed
-                    // out by exactly one pixel.
-                    padding: EdgeInsets.zero,
-                    minimumSize: const Size(0, 36),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  child: Row(
-                    // NOT mainAxisSize.min. A min-size Row asks for its
-                    // children's full intrinsic width and has no free space to
-                    // hand out, which makes the Flexible below a no-op — the
-                    // month name escapes at its natural width, the button
-                    // cannot shrink, and the row overflows at 360dp. Letting it
-                    // fill and shrinking the Flexible is what makes the
-                    // ellipsis work.
-                    children: [
-                      const Icon(Icons.calendar_today_rounded, size: 16),
-                      const SizedBox(width: AppSpacing.xs),
-                      Flexible(
-                        child: Text(
-                          DateFormat.yMMMM().format(month),
-                          // Its own key, so a test can read WHICH month is on
-                          // screen. Asserting on a formatted string built the same
-                          // way the widget builds it proves only that intl works.
-                          key: const ValueKey('month-label'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              SizedBox(
-                width: AppSpacing.xl + AppSpacing.sm,
-                height: AppSpacing.xl + AppSpacing.sm,
-                child: IconButton(
-                  key: const ValueKey('month-next'),
-                  tooltip: canGoNext ? 'Next month' : 'Latest month',
-                  onPressed: canGoNext ? onNext : null,
-                  padding: EdgeInsets.zero,
-                  icon: const Icon(Icons.chevron_right_rounded),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          Text('Balance', style: textTheme.titleSmall),
-          // The one number this screen is about, so it is the one number
-          // allowed to be large. Everything else on the screen steps down from
-          // it.
-          Text(
-            AppFormat.money(balance, symbol: currencySymbol),
-            style: textTheme.displayMedium?.copyWith(
-              fontWeight: FontWeight.w800,
-              letterSpacing: -1,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            '$count transactions',
-            style: textTheme.bodySmall?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-            ),
-          ),
-          if (selectedDayLabel != null) ...[
-            const SizedBox(height: AppSpacing.xs),
-            // The escape hatch from a day view. Without it there is no way back
-            // to the month except the calendar.
-            Align(
-              alignment: Alignment.centerLeft,
-              child: InputChip(
-                avatar: const Icon(Icons.event_rounded, size: 18),
-                label: Text(selectedDayLabel!),
-                onDeleted: onClearDay,
-                deleteButtonTooltipMessage: 'Show the whole month',
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: TextButton(
                 onPressed: onPickDay,
+                style: TextButton.styleFrom(
+                  foregroundColor: ink,
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(0, 48),
+                  alignment: AlignmentDirectional.centerStart,
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    CivilCalendar.display.range(month),
+                    key: const ValueKey('month-label'),
+                    maxLines: 1,
+                    style: AppType.screenTitleOf(context)
+                        .copyWith(color: ink, fontSize: 18),
+                  ),
+                ),
               ),
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            IconButton(
+              key: const ValueKey('month-previous'),
+              style: iconStyle,
+              tooltip: canGoPrevious ? 'Previous month' : 'Earliest month',
+              onPressed: canGoPrevious
+                  ? () {
+                      AppHaptics.select();
+                      onPrevious();
+                    }
+                  : null,
+              icon: const Icon(Icons.chevron_left_rounded),
+            ),
+            IconButton(
+              key: const ValueKey('month-next'),
+              style: iconStyle,
+              tooltip: canGoNext ? 'Next month' : 'Latest month',
+              onPressed: canGoNext
+                  ? () {
+                      AppHaptics.select();
+                      onNext();
+                    }
+                  : null,
+              icon: const Icon(Icons.chevron_right_rounded),
             ),
           ],
-          const SizedBox(height: AppSpacing.md),
-          Row(
-            children: [
-              // Both halves flex. Two unconstrained Columns with
-              // `spaceBetween` is the one layout here that cannot give: it asks
-              // for both figures at their natural width and has no room to
-              // distribute, so a four-figure income and a four-figure expense
-              // side by side overflow the row at 360dp — one pixel, which no test
-              // caught because no test had ever rendered this screen at 360dp.
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Income',
-                      style: textTheme.labelMedium?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    Text(
-                      AppFormat.money(totalIncome, symbol: currencySymbol),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.bodyLarge,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Expenses',
-                      style: textTheme.labelMedium?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    Text(
-                      AppFormat.money(totalExpenses, symbol: currencySymbol),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.bodyLarge,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          // Pass 2 replaced this line's slot with the currency parameter and
-          // dropped the figure entirely, leaving getAverageDailySpending() with
-          // no UI caller at all.
-          Text(
-            'Avg. ${AppFormat.money(averageDaily, symbol: currencySymbol)} / day',
-            style: textTheme.bodySmall?.copyWith(
-              color: colorScheme.onSurfaceVariant,
+        ),
+        if (selectedDayLabel != null) ...[
+          const SizedBox(height: AppSpacing.xxs),
+          // The escape hatch from a day view. Without it there is no way back
+          // to the month except the calendar.
+          Align(
+            alignment: Alignment.centerLeft,
+            child: InputChip(
+              avatar: const Icon(Icons.event_rounded, size: 18),
+              label: Text(selectedDayLabel!),
+              onDeleted: onClearDay,
+              deleteButtonTooltipMessage: 'Show the whole month',
+              onPressed: onPickDay,
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _FilterButtons extends StatelessWidget {
-  const _FilterButtons({required this.filter, required this.onFilterChanged});
-
-  final TransactionFilter filter;
-  final ValueChanged<TransactionFilter> onFilterChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Wrap(
-      spacing: AppSpacing.xs,
-      children: [
-        _FilterButton(
-          label: 'All',
-          selected: filter == TransactionFilter.all,
-          onTap: () => onFilterChanged(TransactionFilter.all),
-        ),
-        _FilterButton(
-          label: 'Expenses',
-          selected: filter == TransactionFilter.expenses,
-          onTap: () => onFilterChanged(TransactionFilter.expenses),
-        ),
-        _FilterButton(
-          label: 'Income',
-          selected: filter == TransactionFilter.income,
-          onTap: () => onFilterChanged(TransactionFilter.income),
-        ),
       ],
     );
   }
 }
 
-class _FilterButton extends StatelessWidget {
-  const _FilterButton({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
+/// The compact archive entry above the ledger heading: 48dp, archive glyph,
+/// a count and a chevron. It is the discoverable path to the archive; the app
+/// bar deliberately keeps its three existing actions.
+class _ArchivedLedgerBanner extends StatelessWidget {
+  const _ArchivedLedgerBanner({required this.count, required this.onTap});
 
-  final String label;
-  final bool selected;
+  final int count;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final scheme = Theme.of(context).colorScheme;
+    final roles = DesignRoles.of(context);
+    final label = count == 1 ? '1 archived item' : '$count archived items';
 
-    return ChoiceChip(
-      label: Text(label),
-      selected: selected,
-      onSelected: (_) => onTap(),
-      selectedColor: colorScheme.primary.withValues(alpha: 0.15),
-      labelStyle: TextStyle(
-        color: selected ? colorScheme.primary : colorScheme.onSurfaceVariant,
-      ),
-      side: BorderSide(
-        color: selected ? colorScheme.primary : colorScheme.outline,
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        key: const ValueKey('transactions-archived-entry'),
+        borderRadius: AppRadii.controlRadius,
+        onTap: onTap,
+        child: SizedBox(
+          height: 48,
+          child: Row(
+            children: [
+              Icon(Icons.archive_outlined, size: 18, color: roles.sub),
+              const SizedBox(width: AppSpacing.xs),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppType.meta(scheme).copyWith(color: roles.text),
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, size: 20, color: roles.sub),
+            ],
+          ),
+        ),
       ),
     );
   }
 }
 
-class _TransactionTile extends StatelessWidget {
-  const _TransactionTile({super.key, required this.transaction});
+/// A ledger row's filter-change entrance: fade in and slide 8dp, 20ms after
+/// the row before it.
+///
+/// Reduced motion puts the row in place on the first frame; the filter change
+/// still swaps the content, it simply does not animate.
+class _LedgerReveal extends StatelessWidget {
+  const _LedgerReveal({super.key, required this.index, required this.child});
 
-  final Transaction transaction;
+  final int index;
+  final Widget child;
+
+  static const double _slide = 8;
+  static const int _maxStaggered = 8;
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    final colorScheme = Theme.of(context).colorScheme;
-    final meta = transaction.categoryMeta;
-    final locationName = transaction.locationId == null
-        ? null
-        : context
-              .read<LocationProvider>()
-              .getLocationById(transaction.locationId!)
-              ?.name;
-
-    final isExpense = transaction.isExpense;
-
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.xs,
-        vertical: 2,
-      ),
-      leading: Container(
-        width: 42,
-        height: 42,
-        decoration: BoxDecoration(
-          // Resolved against the page this row stands on.
-          color: AppCategorySurfaces.on(
-            meta,
-            colorScheme,
-            page: Theme.of(context).scaffoldBackgroundColor,
-          ).withValues(alpha: 0.15),
-          borderRadius: AppRadii.smallRadius,
-        ),
-        child: Icon(
-          meta.icon,
-          color: AppCategorySurfaces.on(
-            meta,
-            colorScheme,
-            page: Theme.of(context).scaffoldBackgroundColor,
-          ),
-          size: 20,
+    if (!AppMotion.enabled(context)) return child;
+    final position = index < _maxStaggered ? index : _maxStaggered - 1;
+    // 160ms of motion with a 20ms delay per row.
+    final total = 160 + 20 * (_maxStaggered - 1);
+    final start = (position * 20) / total;
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: Duration(milliseconds: total),
+      curve: Interval(start, 1, curve: Curves.easeOutCubic),
+      builder: (context, value, child) => Opacity(
+        opacity: value,
+        child: Transform.translate(
+          offset: Offset(0, _slide * (1 - value)),
+          child: child,
         ),
       ),
-      title: Text(
-        transaction.description,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w500),
-      ),
-      subtitle: Text(
-        [
-          transaction.effectiveCategoryName,
-          AppFormat.time(transaction.date),
-          if (locationName != null) '📍 $locationName',
-        ].join(' · '),
-        // Ellipsis, like the title. A long place name plus a category plus a
-        // time is more than a 360dp row can hold, and an unbounded Text here
-        // pushed the row one pixel past its own width.
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: textTheme.bodySmall?.copyWith(
-          color: colorScheme.onSurfaceVariant,
-        ),
-      ),
-      trailing: Text(
-        // Bounded for the same reason as the subtitle: a five-figure amount
-        // with a currency prefix is not a short string.
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        AppFormat.signedMoney(
-          transaction.amount,
-          isExpense: isExpense,
-          symbol: context.select<SettingsProvider, String>(
-            (s) => s.currency.symbol,
-          ),
-        ),
-        style: textTheme.titleSmall?.copyWith(
-          fontWeight: FontWeight.w700,
-          color: isExpense ? colorScheme.onSurface : AppColors.success,
-        ),
-      ),
-      onTap: () {
-        if (transaction.isExpense) {
-          Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) =>
-                  ExpenseDetailScreen(expense: transaction as Expense),
-            ),
-          );
-        } else {
-          Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => IncomeDetailScreen(income: transaction as Income),
-            ),
-          );
-        }
-      },
+      child: child,
     );
   }
 }

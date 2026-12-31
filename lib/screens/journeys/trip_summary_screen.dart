@@ -1,24 +1,22 @@
+import '../../services/commute_provider.dart';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import 'package:daily_companion/services/app_haptics.dart';
+import 'package:daily_companion/content/trip_shared_notes.dart';
 import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
+import 'package:daily_companion/providers/transaction_provider.dart';
+import 'package:daily_companion/services/trip_snapshot.dart';
 import 'package:daily_companion/screens/journeys/trip_import_sheet.dart';
 import 'package:daily_companion/services/trip_snapshot_export.dart';
 import 'package:daily_companion/theme/app_theme.dart';
 import 'package:daily_companion/utils/format.dart';
 import 'package:daily_companion/widgets/widgets.dart';
 
-/// The payoff screen: what the trip cost, and the shortest list of payments that
-/// clears it.
-///
-/// The settlement is recomputed from the trip's expenses every time this opens.
-/// It is not stored, because a stored settlement would have to be recomputed
-/// anyway the moment somebody added an expense, and a stale stored one is worse
-/// than no settlement at all. What IS stored is which payments have been ticked
-/// off, as keys that survive the recompute.
+/// Trip costs, balances, suggested payments, and recorded repayments.
 class TripSummaryScreen extends StatelessWidget {
   const TripSummaryScreen({super.key, required this.journeyId});
 
@@ -39,24 +37,30 @@ class TripSummaryScreen extends StatelessWidget {
       );
     }
 
-    // One settlement, computed once and handed to both halves.
-    //
-    // The body needs it for the numbers and the action bar needs it to know
-    // whether anything is still outstanding — and two separate reads could
-    // disagree, which is how a screen ends up saying "everyone is even" above a
-    // button that offers to settle a payment that still exists.
-    return FutureBuilder<TripSettlement>(
-      future: context.read<JourneyProvider>().tripSettlement(journeyId),
+    final currency = context.select<SettingsProvider, Currency>(
+      (s) => s.currency,
+    );
+    context.watch<TransactionProvider?>();
+    return FutureBuilder<Map<Currency, TripCurrencySettlement>>(
+      future: context.read<JourneyProvider>().tripSettlements(
+        journeyId,
+        fallback: currency,
+      ),
       builder: (context, snapshot) {
-        final settlement = snapshot.data;
+        final groups = snapshot.data;
         return Scaffold(
-          appBar: AppBar(title: const Text('Trip summary')),
-          body: settlement == null
+          appBar: AppBar(
+            title: const Text('Trip summary'),
+            actions: const [_SharedNotesButton()],
+          ),
+          body: snapshot.hasError
+              ? const Center(child: Text('Could not load the trip summary.'))
+              : groups == null
               ? const Center(child: CircularProgressIndicator())
-              : _SummaryBody(journey: journey, settlement: settlement),
-          bottomNavigationBar: settlement == null
+              : _SummaryBody(journey: journey, groups: groups),
+          bottomNavigationBar: groups == null
               ? null
-              : _SummaryActions(journey: journey, settlement: settlement),
+              : _SummaryActions(journey: journey, groups: groups),
         );
       },
     );
@@ -64,280 +68,330 @@ class TripSummaryScreen extends StatelessWidget {
 }
 
 class _SummaryBody extends StatelessWidget {
-  const _SummaryBody({required this.journey, required this.settlement});
+  const _SummaryBody({required this.journey, required this.groups});
 
   final Journey journey;
-  final TripSettlement settlement;
+  final Map<Currency, TripCurrencySettlement> groups;
 
   @override
   Widget build(BuildContext context) {
-    if (!journey.isShared) {
-      return const _NotSharedNotice();
-    }
+    if (!journey.isShared) return const _NotSharedNotice();
 
+    final settled = journey.settledTransfers.toSet();
+    final everyoneEven = groups.values.every(
+      (group) =>
+          group.missingPayers.isEmpty && group.settlement.allPaid(settled),
+    );
     return ListView(
       padding: AppSpacing.screenPadding,
       children: [
-        _Headline(settlement: settlement),
-        const SizedBox(height: AppSpacing.md),
-        _Explanation(settlement: settlement, journey: journey),
-        const SizedBox(height: AppSpacing.md),
-        _Balances(settlement: settlement, journey: journey),
-        const SizedBox(height: AppSpacing.md),
-        SectionHeader(
-          settlement.transfers.isEmpty ? 'Nothing to settle' : 'Payments',
-          trailing: Text(
-            '${settlement.transfers.length} '
-            '${settlement.transfers.length == 1 ? 'payment' : 'payments'}',
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+        for (final entry in groups.entries)
+          _CurrencySummary(
+            journey: journey,
+            currency: entry.key,
+            group: entry.value,
+            showCurrency: groups.length > 1,
+            settled: settled,
+          ),
+        if (everyoneEven)
+          Text(
+            'Everyone is even.',
+            style: AppType.meta(Theme.of(context).colorScheme),
+          ),
+        const SizedBox(height: AppSpacing.xxs),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: IntrinsicWidth(
+            child: AppButton.tertiary(
+              key: const ValueKey('import-trip-file'),
+              label: "Import someone else's file",
+              icon: Icons.file_download_rounded,
+              onPressed: () => TripImportSheet.show(context),
             ),
           ),
         ),
-        const SizedBox(height: AppSpacing.xs),
-        if (settlement.transfers.isEmpty)
-          const _AllSquareNotice()
-        else
-          _TransferList(settlement: settlement, journey: journey),
-        const SizedBox(height: AppSpacing.md),
-        const _LimitationsNotice(),
-        const SizedBox(height: AppSpacing.md),
-        OutlinedButton.icon(
-          key: const ValueKey('import-trip-file'),
-          onPressed: () => TripImportSheet.show(context),
-          icon: const Icon(Icons.file_download_rounded, size: 18),
-          label: const Text('Import someone else\'s file'),
-        ),
+        const SizedBox(height: AppSpacing.lg),
       ],
     );
   }
 }
 
-/// "Rs 13,900 spent · 3 people"
-class _Headline extends StatelessWidget {
-  const _Headline({required this.settlement});
+class _CurrencySummary extends StatelessWidget {
+  const _CurrencySummary({
+    required this.journey,
+    required this.currency,
+    required this.group,
+    required this.showCurrency,
+    required this.settled,
+  });
 
-  final TripSettlement settlement;
+  final Journey journey;
+  final Currency currency;
+  final TripCurrencySettlement group;
+  final bool showCurrency;
+  final Set<String> settled;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final currencySymbol = context.select<SettingsProvider, String>(
-      (s) => s.currency.symbol,
+    final settlement = group.settlement;
+    final paid = settlement.transfers
+        .where((transfer) => settled.contains(transfer.key))
+        .toList();
+    final outstanding = settlement.transfers
+        .where((transfer) => !settled.contains(transfer.key))
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (showCurrency) SectionHeader(currency.code),
+        _Headline(settlement: settlement, currencySymbol: currency.symbol),
+        if (group.missingPayers.isNotEmpty) ...[
+          const SizedBox(height: AppSpacing.xs),
+          _MissingPayers(
+            expenses: group.missingPayers,
+            journey: journey,
+            currency: currency,
+          ),
+        ],
+        const SizedBox(height: AppSpacing.lg),
+        SectionHeader('People'),
+        const SizedBox(height: AppSpacing.xs),
+        _Balances(
+          balances: settlement.balancesAfterPaid(settled),
+          journey: journey,
+          currencySymbol: currency.symbol,
+        ),
+        if (outstanding.isNotEmpty) ...[
+          const SizedBox(height: AppSpacing.xxs),
+          SectionHeader('Suggested payments'),
+          const SizedBox(height: AppSpacing.xs),
+          _TransferList(
+            transfers: outstanding,
+            journey: journey,
+            settled: settled,
+            currencySymbol: currency.symbol,
+          ),
+        ],
+        if (paid.isNotEmpty) ...[
+          const SizedBox(height: AppSpacing.xs),
+          _SettledList(
+            transfers: paid,
+            journey: journey,
+            settled: settled,
+            currencySymbol: currency.symbol,
+            currencyCode: showCurrency ? currency.code : null,
+          ),
+        ],
+      ],
     );
+  }
+}
 
+class _MissingPayers extends StatelessWidget {
+  const _MissingPayers({
+    required this.expenses,
+    required this.journey,
+    required this.currency,
+  });
+
+  final List<Expense> expenses;
+  final Journey journey;
+  final Currency currency;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return AppSurface(
-      tier: AppSurfaceTier.accent,
+      tier: AppSurfaceTier.raised,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            // The TRIP's cost, not the attributed part of it. The journey page
-            // shows this same figure, and two screens about one trip quoting two
-            // totals would be a bug, not a rounding curiosity.
-            AppFormat.money(settlement.tripTotal, symbol: currencySymbol),
-            style: theme.textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.xxs),
-          Text(
-            'spent · ${settlement.participantCount} people',
-            style: theme.textTheme.bodyMedium,
-          ),
-          if (settlement.hasUnattributed) ...[
-            const SizedBox(height: AppSpacing.xxs),
-            Text(
-              'Including ${AppFormat.money(settlement.unattributed, symbol: currencySymbol)} '
-              'nobody has been recorded as paying, so it is not split below.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+          Text('Payer needed', style: AppType.rowTitle(scheme)),
+          const Text('Assign a payer to include these expenses in the split.'),
+          for (final expense in expenses)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                expense.description.trim().isEmpty
+                    ? expense.effectiveCategoryName
+                    : expense.description,
+              ),
+              subtitle: Text(
+                AppFormat.money(expense.amount, symbol: currency.symbol),
+              ),
+              trailing: TextButton(
+                key: ValueKey('assign-payer-${expense.id}'),
+                onPressed: () => _assign(context, expense),
+                child: const Text('Assign payer'),
               ),
             ),
-          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _assign(BuildContext context, Expense expense) async {
+    final transactions = context.read<TransactionProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('Who paid?'),
+        children: [
+          for (final person in journey.participants)
+            SimpleDialogOption(
+              onPressed: () async {
+                final saved = await transactions.updateTransaction(
+                  expense.copyWith(
+                    paidByParticipantId: person.id,
+                    currency: currency,
+                  ),
+                );
+                if (!dialogContext.mounted) return;
+                if (saved) {
+                  Navigator.pop(dialogContext);
+                } else {
+                  messenger.showSnackBar(
+                    const SnackBar(
+                      content: Text('Could not assign the payer.'),
+                    ),
+                  );
+                }
+              },
+              child: Text(person.name),
+            ),
         ],
       ),
     );
   }
 }
 
-/// The settlement in words.
-///
-/// A list of payments is arithmetic; "Sita owes you Rs 867, and Rs 767 of it
-/// goes to Raj, so two payments and everyone is even" is an answer. The person
-/// reading this is usually holding the phone across a table and about to pay
-/// somebody, so the sentence leads with them.
-class _Explanation extends StatelessWidget {
-  const _Explanation({required this.settlement, required this.journey});
+class _Headline extends StatelessWidget {
+  const _Headline({required this.settlement, required this.currencySymbol});
 
   final TripSettlement settlement;
-  final Journey journey;
+  final String currencySymbol;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final currencySymbol = context.select<SettingsProvider, String>(
-      (s) => s.currency.symbol,
+    final scheme = Theme.of(context).colorScheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        AmountText(
+          // The TRIP's cost, not the attributed part of it. The journey page
+          // shows this same figure, and two screens about one trip quoting two
+          // totals would be a bug, not a rounding curiosity.
+          settlement.tripTotal,
+          role: AmountRole.display,
+          symbol: currencySymbol,
+        ),
+        const SizedBox(height: AppSpacing.xxs),
+        Text(
+          'across ${settlement.participantCount} people',
+          style: AppType.meta(scheme),
+        ),
+        if (settlement.hasUnattributed) ...[
+          const SizedBox(height: AppSpacing.xxs),
+          // A fact, not a paragraph. The money exists and is in the total; it
+          // simply has no payer to split it against.
+          Text(
+            'No payer recorded for '
+            '${AppFormat.money(settlement.unattributed, symbol: currencySymbol)}',
+            style: AppType.meta(scheme),
+          ),
+        ],
+      ],
     );
-    String money(int paise) =>
-        AppFormat.money(paise / 100, symbol: currencySymbol);
-
-    final body = _explain(
-      localId: journey.localParticipantId,
-      localName: journey.localParticipant?.name,
-      money: money,
-    );
-
-    return AppSurface(
-      tier: AppSurfaceTier.raised,
-      child: Text(body, style: theme.textTheme.bodyLarge),
-    );
-  }
-
-  String _explain({
-    required String? localId,
-    required String? localName,
-    required String Function(int) money,
-  }) {
-    if (settlement.transfers.isEmpty) {
-      return 'Nothing is owed. Everyone on this trip is even.';
-    }
-
-    final count = settlement.transfers.length;
-    final paymentWord = '$count ${count == 1 ? 'payment' : 'payments'}';
-    final settleTail =
-        '$paymentWord '
-        '${count == 1 ? 'settles' : 'settle'} everything.';
-
-    if (localId == null || localName == null) {
-      return 'Tell the app which one you are and it will say what you owe. '
-          'For now: $settleTail';
-    }
-
-    final balance = settlement.balanceFor(localId)!;
-    final mine = settlement.transfers
-        .where((t) => t.toId == localId || t.fromId == localId)
-        .toList();
-
-    if (mine.isEmpty) {
-      return 'You are even. $settleTail';
-    }
-
-    final youGet = mine
-        .where((t) => t.toId == localId)
-        .fold<int>(0, (sum, t) => sum + t.amountInPaise);
-    final youPay = mine
-        .where((t) => t.fromId == localId)
-        .fold<int>(0, (sum, t) => sum + t.amountInPaise);
-
-    final parts = <String>[];
-    if (youGet > 0) {
-      final others = mine
-          .where((t) => t.toId == localId)
-          .map((t) => '${t.fromName} owes you ${money(t.amountInPaise)}')
-          .toList();
-      parts.add(others.join(' and '));
-    }
-    if (youPay > 0) {
-      final others = mine
-          .where((t) => t.fromId == localId)
-          .map((t) => 'you owe ${t.toName} ${money(t.amountInPaise)}')
-          .toList();
-      parts.add(others.join(' and '));
-    }
-
-    final head = balance.netInPaise > 0
-        ? 'You are owed ${money(youGet)} in total.'
-        : balance.netInPaise < 0
-        ? 'You owe ${money(youPay)} in total.'
-        : 'You are even.';
-
-    return '$head ${_sentence(parts)}. $settleTail';
-  }
-
-  /// Joins clauses into a sentence, so the text reads as one thought rather than
-  /// as a list with commas in it.
-  String _sentence(List<String> parts) {
-    if (parts.isEmpty) return '';
-    if (parts.length == 1) return parts.first;
-    final last = parts.removeLast();
-    return '${parts.join(', ')} and $last';
   }
 }
 
 class _Balances extends StatelessWidget {
-  const _Balances({required this.settlement, required this.journey});
+  const _Balances({
+    required this.balances,
+    required this.journey,
+    required this.currencySymbol,
+  });
 
-  final TripSettlement settlement;
+  final List<ParticipantBalance> balances;
   final Journey journey;
+  final String currencySymbol;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final currencySymbol = context.select<SettingsProvider, String>(
-      (s) => s.currency.symbol,
-    );
+    final scheme = Theme.of(context).colorScheme;
 
-    return AppSurface(
-      tier: AppSurfaceTier.flat,
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.md,
-        vertical: AppSpacing.xs,
+    return Column(
+      children: [
+        for (final balance in balances)
+          LeaderRow(
+            label: balance.id == journey.localParticipantId
+                ? '${balance.name} (you)'
+                : balance.name,
+            // The ListView already owns the 16dp page edge; a second inset
+            // would indent the names against the header above them.
+            horizontalPadding: 0,
+            valueWidget: balance.netInPaise == 0
+                ? Text('even', style: AppType.meta(scheme))
+                : AmountText(
+                    balance.net.abs(),
+                    sign: AmountSign.signed,
+                    isExpense: balance.netInPaise < 0,
+                    role: AmountRole.row,
+                    tone: balance.netInPaise > 0
+                        ? AmountTone.positive
+                        : AmountTone.negative,
+                    symbol: currencySymbol,
+                  ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The transfers that are already paid, collapsed.
+///
+/// They are not deleted: the record of a payment is what makes "Reopen"
+/// meaningful, and the reader can still open the list to confirm what moved.
+/// Collapsed because the question this page answers is what is STILL owed.
+class _SettledList extends StatelessWidget {
+  const _SettledList({
+    required this.transfers,
+    required this.journey,
+    required this.settled,
+    required this.currencySymbol,
+    this.currencyCode,
+  });
+
+  final List<Transfer> transfers;
+  final Journey journey;
+  final Set<String> settled;
+  final String currencySymbol;
+  final String? currencyCode;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return ExpansionTile(
+      key: ValueKey(
+        currencyCode == null
+            ? 'settled-transfers'
+            : 'settled-transfers-$currencyCode',
       ),
-      child: Column(
-        children: [
-          for (final balance in settlement.balances)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      balance.id == journey.localParticipantId
-                          ? '${balance.name} (you)'
-                          : balance.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium,
-                    ),
-                  ),
-                  Text(
-                    AppFormat.money(balance.paid, symbol: currencySymbol),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.xs),
-                  SizedBox(
-                    // Wide enough for a five-figure amount with its sign, so the
-                    // column cannot be the one thing that clips at 360dp. Three
-                    // steps of the app's own spacing scale rather than a bare
-                    // number.
-                    width: AppSpacing.xl + AppSpacing.lg + AppSpacing.md,
-                    child: Text(
-                      balance.netInPaise == 0
-                          ? 'even'
-                          : balance.netInPaise > 0
-                          ? '+${AppFormat.money(balance.net, symbol: currencySymbol)}'
-                          : '-${AppFormat.money(balance.net.abs(), symbol: currencySymbol)}',
-                      textAlign: TextAlign.end,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        color: balance.netInPaise > 0
-                            ? AppColors.success
-                            : balance.netInPaise < 0
-                            ? theme.colorScheme.error
-                            : theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: EdgeInsets.zero,
+      title: Text('Settled (${transfers.length})', style: AppType.meta(scheme)),
+      children: [
+        for (final transfer in transfers)
+          _TransferRow(
+            journeyId: journey.id,
+            transfer: transfer,
+            settled: settled.contains(transfer.key),
+            currencySymbol: currencySymbol,
+          ),
+      ],
     );
   }
 }
@@ -350,23 +404,28 @@ class _Balances extends StatelessWidget {
 /// expense still counts fully against the user's own spending; the split tracks
 /// a receivable, nothing more.
 class _TransferList extends StatelessWidget {
-  const _TransferList({required this.settlement, required this.journey});
+  const _TransferList({
+    required this.transfers,
+    required this.journey,
+    required this.settled,
+    required this.currencySymbol,
+  });
 
-  final TripSettlement settlement;
+  final List<Transfer> transfers;
   final Journey journey;
+  final Set<String> settled;
+  final String currencySymbol;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
-        for (final transfer in settlement.transfers)
+        for (final transfer in transfers)
           _TransferRow(
             journeyId: journey.id,
             transfer: transfer,
-            settled: journey.settledTransfers.contains(transfer.key),
-            currencySymbol: context.select<SettingsProvider, String>(
-              (s) => s.currency.symbol,
-            ),
+            settled: settled.contains(transfer.key),
+            currencySymbol: currencySymbol,
           ),
       ],
     );
@@ -402,7 +461,7 @@ class _TransferRow extends StatelessWidget {
         child: InkWell(
           key: ValueKey('transfer-${transfer.key}'),
           onTap: () => _toggle(context),
-          borderRadius: AppRadii.smallRadius,
+          borderRadius: AppRadii.controlRadius,
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxs),
             child: Row(
@@ -443,7 +502,7 @@ class _TransferRow extends StatelessWidget {
   }
 
   Future<void> _toggle(BuildContext context) async {
-    HapticFeedback.selectionClick();
+    AppHaptics.select();
     await context.read<JourneyProvider>().toggleTransferSettled(
       journeyId,
       transfer.key,
@@ -454,24 +513,23 @@ class _TransferRow extends StatelessWidget {
 /// Export, "we're even", and the outstanding state, pinned so the buttons a
 /// group reaches for are reachable without scrolling to the bottom.
 class _SummaryActions extends StatelessWidget {
-  const _SummaryActions({required this.journey, required this.settlement});
+  const _SummaryActions({required this.journey, required this.groups});
 
   final Journey journey;
-  final TripSettlement settlement;
+  final Map<Currency, TripCurrencySettlement> groups;
 
   @override
   Widget build(BuildContext context) {
-    final trip = journey;
-    final theme = Theme.of(context);
-
-    // "We\'re even" only when something is actually left to settle, and
-    // "Reopen" only once it has all been ticked. Deciding this from the stored
-    // keys alone would show "Reopen" after a single tap on a trip with two
-    // payments outstanding, which reads as though the trip were finished.
-    final unsettled = settlement.transfers
-        .where((t) => !trip.settledTransfers.contains(t.key))
-        .length;
-    final canSettle = unsettled > 0;
+    final hasMissingPayers = groups.values.any(
+      (group) => group.missingPayers.isNotEmpty,
+    );
+    final hasOutstanding = groups.values.any(
+      (group) => group.settlement.transfers.any(
+        (transfer) => !journey.settledTransfers.contains(transfer.key),
+      ),
+    );
+    final canSettle = hasOutstanding && !hasMissingPayers;
+    final canReopen = !hasOutstanding && journey.settledTransfers.isNotEmpty;
 
     return SafeArea(
       top: false,
@@ -484,31 +542,30 @@ class _SummaryActions extends StatelessWidget {
         ),
         child: Row(
           children: [
+            // BOTH actions are secondary: sharing and settling are two ways to
+            // close the same trip, neither is the screen's one primary. Equal
+            // flex, equal height, same radius, so the pair reads as a choice.
             Expanded(
-              child: OutlinedButton.icon(
+              child: AppButton.secondary(
                 key: const ValueKey('share-trip-file'),
+                label: 'Share',
+                icon: Icons.ios_share_rounded,
+                height: 52,
                 onPressed: () => _share(context),
-                icon: const Icon(Icons.ios_share_rounded, size: 18),
-                label: const Text('Share'),
               ),
             ),
             const SizedBox(width: AppSpacing.xs),
             Expanded(
-              child: FilledButton.icon(
+              child: AppButton.secondary(
                 key: const ValueKey('mark-trip-settled'),
+                label: canSettle ? "We're even" : 'Reopen',
+                icon: Icons.done_all_rounded,
+                height: 52,
                 onPressed: canSettle
                     ? () => _markSettled(context)
-                    : () => _reopen(context),
-                icon: const Icon(Icons.done_all_rounded, size: 18),
-                label: Text(canSettle ? "We're even" : 'Reopen'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: canSettle
-                      ? theme.colorScheme.primary
-                      : theme.colorScheme.surfaceContainerHighest,
-                  foregroundColor: canSettle
-                      ? theme.colorScheme.onPrimary
-                      : theme.colorScheme.onSurfaceVariant,
-                ),
+                    : canReopen
+                    ? () => _reopen(context)
+                    : null,
               ),
             ),
           ],
@@ -520,16 +577,23 @@ class _SummaryActions extends StatelessWidget {
   Future<void> _share(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
     final journeys = context.read<JourneyProvider>();
-    final trip = journey;
+    final fallback = context.read<SettingsProvider>().currency;
 
     try {
-      final snapshot = await journeys.buildSnapshot(trip.id);
-      await TripSnapshotExport.shareSnapshot(snapshot);
-    } catch (e) {
-      // The share sheet is a platform channel and a denied permission looks like
-      // an exception. Saying so is better than appearing to have done nothing.
+      final snapshot = await journeys.buildSnapshot(journey.id);
+      if (!context.mounted) return;
+      final preview = await showModalBottomSheet<TripSnapshot>(
+        context: context,
+        showDragHandle: true,
+        isScrollControlled: true,
+        builder: (_) => _SharePreview(snapshot: snapshot, fallback: fallback),
+      );
+      if (preview == null) return;
+      await TripSnapshotExport.shareSnapshot(preview);
+    } catch (_) {
+      if (!context.mounted) return;
       messenger.showSnackBar(
-        SnackBar(content: Text('Could not share that file: $e')),
+        const SnackBar(content: Text('Could not share the trip file.')),
       );
     }
   }
@@ -540,7 +604,10 @@ class _SummaryActions extends StatelessWidget {
   /// outstanding balance after the group has already settled, which is worse
   /// than saying nothing.
   Future<void> _markSettled(BuildContext context) async {
-    await context.read<JourneyProvider>().markWholeTripSettled(journey.id);
+    await context.read<JourneyProvider>().markWholeTripSettled(
+      journey.id,
+      fallback: context.read<SettingsProvider>().currency,
+    );
   }
 
   Future<void> _reopen(BuildContext context) async {
@@ -572,24 +639,157 @@ class _SummaryActions extends StatelessWidget {
   }
 }
 
-class _AllSquareNotice extends StatelessWidget {
-  const _AllSquareNotice();
+class _SharePreview extends StatefulWidget {
+  const _SharePreview({required this.snapshot, required this.fallback});
+
+  final TripSnapshot snapshot;
+  final Currency fallback;
+
+  @override
+  State<_SharePreview> createState() => _SharePreviewState();
+}
+
+class _SharePreviewState extends State<_SharePreview> {
+  bool _includeRoute = false;
+  bool _includeDetails = false;
 
   @override
   Widget build(BuildContext context) {
-    return AppSurface(
-      tier: AppSurfaceTier.raised,
-      child: Row(
-        children: [
-          Icon(Icons.check_circle_rounded, color: AppColors.success),
-          const SizedBox(width: AppSpacing.xs),
-          Expanded(
-            child: Text(
-              'Everyone is even. Nothing left to pay.',
-              style: Theme.of(context).textTheme.bodyMedium,
+    final snapshot = widget.snapshot;
+    final privateRoute =
+        snapshot.journey.commute != null &&
+        (context.watch<CommuteProvider?>()?.hideSharedEndpoints ?? true);
+    final names = snapshot.journey.participants
+        .map((person) => person.name)
+        .join(', ');
+    final currencies = snapshot.expenses
+        .map((expense) => expense.currencyOr(widget.fallback).code)
+        .toSet()
+        .join(', ');
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: AppSpacing.screenPadding,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Preview trip file',
+              style: Theme.of(context).textTheme.titleLarge,
             ),
-          ),
-        ],
+            const SizedBox(height: AppSpacing.sm),
+            if (names.isNotEmpty) Text('People · $names'),
+            Text(
+              '${snapshot.expenses.length} expense records with amounts, payers and dates${currencies.isEmpty ? '' : ' ($currencies)'}',
+            ),
+            const Text(
+              'Includes trip dates and recorded payments. GPS data, photos and payment methods stay on this phone.',
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Include route and stop names'),
+              subtitle: Text(
+                privateRoute
+                    ? 'Route names are hidden in Commute privacy.'
+                    : 'Shares place names and stop arrival times.',
+              ),
+              value: !privateRoute && _includeRoute,
+              onChanged: privateRoute
+                  ? null
+                  : (value) => setState(() => _includeRoute = value),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Include notes and expense descriptions'),
+              subtitle: const Text(
+                'Shares trip notes and expense labels and categories.',
+              ),
+              value: _includeDetails,
+              onChanged: (value) => setState(() => _includeDetails = value),
+            ),
+            AppButton.primary(
+              label: 'Share trip file',
+              onPressed: () => Navigator.pop(
+                context,
+                TripSnapshotExport.forSharing(
+                  snapshot,
+                  fallback: widget.fallback,
+                  includeRoute: !privateRoute && _includeRoute,
+                  includeDetails: _includeDetails,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The (i) in the app bar: the shared-trip limitations, on their own sheet.
+///
+/// Off the screen but reachable. The copy is [tripSharedNotes], the same three
+/// paragraphs the manual prints, so there is one statement of what this feature
+/// does not do.
+class _SharedNotesButton extends StatelessWidget {
+  const _SharedNotesButton();
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      key: const ValueKey('trip-shared-notes'),
+      tooltip: 'Shared trips',
+      icon: const Icon(Icons.info_outline_rounded),
+      onPressed: () => _SharedNotesSheet.show(context),
+    );
+  }
+}
+
+class _SharedNotesSheet extends StatelessWidget {
+  const _SharedNotesSheet();
+
+  static Future<void> show(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const _SharedNotesSheet(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.xs,
+          AppSpacing.lg,
+          AppSpacing.lg,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Shared trips', style: AppType.screenTitleOf(context)),
+            const SizedBox(height: AppSpacing.sm),
+            for (final note in tripSharedNotes) ...[
+              Text(note, style: AppType.body(scheme)),
+              const SizedBox(height: AppSpacing.sm),
+            ],
+            const SizedBox(height: AppSpacing.xxs),
+            SizedBox(
+              width: double.infinity,
+              child: AppButton.secondary(
+                key: const ValueKey('close-shared-notes'),
+                label: 'Done',
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -600,55 +800,13 @@ class _NotSharedNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: AppSpacing.screenPadding,
-        child: Text(
-          'This trip has nobody else on it, so there is nothing to settle. '
-          'Add people from the journey page first.',
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
-      ),
-    );
-  }
-}
-
-/// What this feature does not do, stated on the screen.
-///
-/// Not a disclaimer to cover a bug — each of these is a real limitation that
-/// WILL come up on a real trip, and a wrong quiet answer is worse than a known
-/// rough edge.
-class _LimitationsNotice extends StatelessWidget {
-  const _LimitationsNotice();
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return ContextCard(
-      icon: Icons.info_outline_rounded,
-      title: 'Worth knowing',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '· Someone who joined late is still split across the whole trip. '
-            'That is unfair, and fixing it needs a split per expense.',
-            style: theme.textTheme.bodySmall,
-          ),
-          Text(
-            '· Deletions do not travel between phones. If Raj removes an '
-            'expense, it stays on your phone until he tells you.',
-            style: theme.textTheme.bodySmall,
-          ),
-          Text(
-            '· Sharing a file shares everyone\'s spending. Some people will not '
-            'want their food spending visible to friends.',
-            style: theme.textTheme.bodySmall,
-          ),
-        ],
-      ),
+    final scheme = Theme.of(context).colorScheme;
+    // ONE muted state line, on the content edge. A non-shared trip is a fact
+    // about the trip, not a problem to explain, and the journey page is where
+    // people are added — this screen does not need to say so twice.
+    return Padding(
+      padding: AppSpacing.screenPadding,
+      child: Text('No one else on this trip.', style: AppType.meta(scheme)),
     );
   }
 }

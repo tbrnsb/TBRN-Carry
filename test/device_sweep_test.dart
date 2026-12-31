@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:daily_companion/theme/app_theme.dart';
 import 'package:daily_companion/utils/format.dart';
-import 'package:daily_companion/widgets/spending_heatmap.dart';
 
 import 'test_viewports.dart';
 
@@ -22,15 +21,10 @@ void main() {
         greaterThan(AppSpacing.screenPadding.bottom),
       );
 
-      // An extended FAB is 56 tall and sits 16 above the content edge, so the
-      // list needs at least that much room at the end for its last row to be
-      // reachable.
-      const extendedFabHeight = 56.0;
-      const fabMargin = 16.0;
-      expect(
-        AppSpacing.screenPaddingWithFab.bottom,
-        greaterThanOrEqualTo(extendedFabHeight + fabMargin),
-      );
+      // The rule the screens share: the FAB's own 56dp plus 32dp of air, so
+      // the last row clears the button instead of grazing it.
+      expect(AppSpacing.fabSize, 56);
+      expect(AppSpacing.screenPaddingWithFab.bottom, AppSpacing.fabSize + 32);
     });
 
     testWidgets('a real list can scroll its last row clear of a FAB', (
@@ -73,43 +67,6 @@ void main() {
         isFalse,
         reason: 'the last row is under the FAB, which is the reported bug',
       );
-    });
-  });
-
-  group('the heatmap is a grid', () {
-    // The complaint was that it read as "a random throwing of pixels". That is
-    // a statement about SPACING, so it is asserted as spacing.
-    testWidgets('columns sit next to each other, not scattered', (
-      tester,
-    ) async {
-      usePhoneLayout(tester, TestViewports.phonePortrait);
-
-      // 7 columns of 26 with 3px gutters is 200. `spaceBetween` across a 380
-      // measure gave a step of about 51 — five times the gap it should have.
-      final cell = SpendingHeatmap.cellFor(380);
-      final step = cell + 3;
-      expect(step, lessThan(cell * 2));
-
-      // And the grid still has to be a sensible size: not a stamp, not a wall.
-      expect(cell, lessThanOrEqualTo(SpendingHeatmapShim.maxCell));
-      expect(cell, greaterThanOrEqualTo(SpendingHeatmapShim.minCell));
-    });
-
-    testWidgets('the cell is capped so a wide measure cannot take over', (
-      tester,
-    ) async {
-      // 1800 wide would give a 250px cell without the cap, which is the wall of
-      // squares item 5 was merged to remove.
-      final wide = SpendingHeatmap.cellFor(1800);
-      expect(wide, SpendingHeatmapShim.maxCell);
-      expect(wide, lessThan(40));
-    });
-
-    testWidgets('a very narrow measure falls back to the floor', (
-      tester,
-    ) async {
-      expect(SpendingHeatmap.cellFor(60), SpendingHeatmapShim.minCell);
-      expect(SpendingHeatmap.cellFor(0), SpendingHeatmapShim.minCell);
     });
   });
 

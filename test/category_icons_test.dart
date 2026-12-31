@@ -73,6 +73,63 @@ void main() {
     test('the default is a real key, so a blank choice can be undone', () {
       expect(CategoryIcons.isKnown(CategoryIcons.defaultKey), isTrue);
     });
+
+    test('the picker grew real rounded keys, and every one resolves', () {
+      // The owner asked for many more choices. These are the keys added with
+      // the Categories rebuild; every one has to be a real `_rounded` glyph in
+      // the catalogue AND in a group, or the picker promises an icon it cannot
+      // draw.
+      const added = [
+        'fastfood',
+        'brunch',
+        'takeout',
+        'bento',
+        'liquor',
+        'wine',
+        'coffee_maker',
+        'iron',
+        'curtains',
+        'blinds',
+        'door',
+        'house_siding',
+        'scooter',
+        'subway',
+        'railway',
+        'shuttle',
+        'commute',
+        'basket',
+        'vaccines',
+        'bloodtype',
+        'medical_info',
+        'sports_bar',
+        'video_library',
+        'library_music',
+        'kayaking',
+        'electricity',
+        'water_bill',
+        'gas_bill',
+        'electric_meter',
+        'internet',
+        'subscription',
+        'live_tv',
+        'heating',
+      ];
+
+      expect(added.length, greaterThanOrEqualTo(15));
+      for (final key in added) {
+        expect(CategoryIcons.isKnown(key), isTrue, reason: '"$key" is missing');
+        expect(
+          CategoryIcons.groupOf(key),
+          isNotNull,
+          reason: '"$key" is in no group, so the picker cannot show it',
+        );
+        expect(
+          CategoryIcons.resolve(key),
+          isNot(CategoryIcons.resolve(null)),
+          reason: '"$key" falls back to the sparkle',
+        );
+      }
+    });
   });
 
   group('the glyphs are MONOCHROME, which is the whole point', () {
@@ -113,7 +170,45 @@ void main() {
 
   group('the colours are a choice, not a decoration', () {
     test('there are enough of them', () {
-      expect(CategoryColours.swatches.length, greaterThanOrEqualTo(16));
+      expect(CategoryColours.swatches.length, greaterThanOrEqualTo(32));
+    });
+
+    test('the new colours are named and still split warm from cool', () {
+      // Eight extra choices are no use if they fall through to a hue name or
+      // all sit on one side of the ledger. Each one is named outright and has a
+      // family, so both grids grew.
+      const added = <int, String>{
+        0xFFC99A3E: 'saffron',
+        0xFFC56B52: 'terracotta',
+        0xFFA66A3F: 'cinnamon',
+        0xFFE09B7A: 'apricot',
+        0xFF8A4B62: 'wine',
+        0xFFB0745A: 'copper',
+        0xFF6FA394: 'mint',
+        0xFF4E6E8E: 'cobalt',
+        0xFF5A7D6E: 'spruce',
+        0xFF8B6FA8: 'lilac',
+        0xFF6E8FA3: 'mist',
+        0xFF8E7CC3: 'iris',
+      };
+
+      expect(added.length, greaterThanOrEqualTo(8));
+      for (final entry in added.entries) {
+        expect(CategoryColours.swatches, contains(entry.key));
+        expect(CategoryColours.nameOf(entry.key), entry.value);
+        expect(CategoryColours.isNamed(entry.key), isTrue);
+      }
+
+      expect(
+        added.keys.where(CategoryColours.isWarm),
+        isNotEmpty,
+        reason: 'the expense grid needs new warm colours too',
+      );
+      expect(
+        added.keys.where(CategoryColours.isCool),
+        isNotEmpty,
+        reason: 'the income grid needs new cool colours too',
+      );
     });
 
     test('EVERY colour is distinct', () {
@@ -659,14 +754,35 @@ void main() {
       expect(CategoryColours.nameOf(0xFF2F6E7E), 'petrol');
     });
 
+    test('sand is named, and offered to income despite its warm hue', () {
+      // The owner's cool set names sand explicitly. It is the Other expense
+      // colour, so it must keep its authored name while crossing over.
+      expect(CategoryColours.nameOf(CategoryColours.sand), 'sand');
+      expect(CategoryColours.sand, 0xFF9E8B6E);
+      expect(
+        CategoryColours.availableFor(kind: CategoryKind.income),
+        contains(CategoryColours.sand),
+      );
+      expect(
+        CategoryColours.belongsTo(CategoryColours.sand, CategoryKind.income),
+        isTrue,
+      );
+    });
+
     test('the vocabulary names every colour it can offer', () {
       // Completeness, not just uniqueness. Uniqueness passes for a palette that
       // fell back to a hue name nobody else happens to use — 'purple' would
-      // have slipped through — so the count is asserted too: a built-in colour
-      // added without a name is a colour the legend would describe instead of
-      // name.
-      expect(CategoryColours.namedColourCount, offered().length);
+      // have slipped through — so every offered colour is checked for an
+      // authored name. (The family rule means the union of the two pickers is
+      // smaller than the whole vocabulary, so a raw count equality no longer
+      // describes the pool; what must hold is that nothing OFFERED is unnamed.)
       for (final value in offered()) {
+        expect(
+          CategoryColours.isNamed(value),
+          isTrue,
+          reason:
+              '#${value.toRadixString(16)} is offered but has no authored name',
+        );
         expect(
           CategoryColours.nameOf(value),
           isNot(startsWith('dark ')),
@@ -674,6 +790,10 @@ void main() {
               '#${value.toRadixString(16)} is named by its hue, not by name',
         );
       }
+      expect(
+        CategoryColours.namedColourCount,
+        greaterThanOrEqualTo(offered().length),
+      );
     });
 
     test('a colour outside the vocabulary falls back to its hue', () {

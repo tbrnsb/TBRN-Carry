@@ -9,6 +9,7 @@ import 'package:daily_companion/providers/location_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/screens/transactions/add_expense_sheet.dart';
+import 'package:daily_companion/screens/transactions/category_more_sheet.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
 
@@ -194,7 +195,20 @@ void main() {
         findsNothing,
         reason: 'the expense form is offering an income category',
       );
-      expect(find.text('Temple Entry'), findsWidgets);
+      // The user's own expense category is behind More now, so open the full
+      // list the way the form does.
+      await tester.tap(find.byKey(const ValueKey('category-more')));
+      await settleUi(tester);
+      final sheet = find.byType(CategoryMoreSheet);
+      expect(
+        find.descendant(of: sheet, matching: find.text('Temple Entry')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: sheet, matching: find.text('Random')),
+        findsNothing,
+        reason: 'the full list must not leak the income category either',
+      );
     });
   });
 
@@ -334,10 +348,17 @@ void main() {
         findsNothing,
         reason: 'the picker accepts any id starting with "custom:"',
       );
+      await tester.tap(find.byKey(const ValueKey('category-more')));
+      await settleUi(tester);
+      final sheet = find.byType(CategoryMoreSheet);
       expect(
-        find.text('Temple Entry'),
-        findsWidgets,
+        find.descendant(of: sheet, matching: find.text('Temple Entry')),
+        findsOneWidget,
         reason: "the user's own expense category must survive the filter",
+      );
+      expect(
+        find.descendant(of: sheet, matching: find.text('Random')),
+        findsNothing,
       );
     });
   });

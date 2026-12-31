@@ -85,3 +85,20 @@ class AppDateWindow {
     return DateTime(month.year, month.month);
   }
 }
+
+/// The timestamp a new transaction should carry when it is saved.
+///
+/// A form opens on "now", but the user may type for a minute before pressing
+/// save. If they did not touch the day or clock, the row should carry the
+/// instant it was SAVED, not the instant the form opened. An explicit choice —
+/// a picked day, a picked time, the Now chip, or a trip's suggested start — is
+/// preserved exactly. An edit always keeps the record's own date.
+DateTime transactionTimestampForSave({
+  required DateTime shown,
+  required bool customized,
+  required bool editing,
+  DateTime? now,
+}) {
+  if (editing || customized) return shown;
+  return now ?? DateTime.now();
+}

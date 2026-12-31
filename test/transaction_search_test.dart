@@ -15,7 +15,10 @@ import 'package:daily_companion/screens/transactions/transaction_search_view.dar
 import 'package:daily_companion/screens/transactions/transactions_screen.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/widgets/amount_text.dart';
 import 'package:daily_companion/widgets/app_search.dart';
+import 'package:daily_companion/widgets/leader_row.dart';
+import 'package:daily_companion/widgets/transaction_row.dart';
 
 import 'test_viewports.dart';
 import 'visual_smoke_test.dart' show initTestStorage;
@@ -130,14 +133,18 @@ Future<TransactionProvider> openSearchView(WidgetTester tester) async {
 /// NOW after the caller has scrolled — never "everything, eventually", which
 /// would report a false pass whenever a row happened to be laid out.
 List<String> visibleDescriptions(WidgetTester tester) {
-  return tester
-      .widgetList<ListTile>(find.byType(ListTile))
-      .map((tile) {
-        final title = tile.title;
-        return title is Text ? (title.data ?? '') : '';
-      })
-      .where((text) => text.isNotEmpty)
-      .toList();
+  // The one transaction row is the shape every surface uses now. A ledger
+  // LeaderRow with a tap is still read for the Money list behind the search.
+  final rows = tester
+      .widgetList<TransactionRow>(find.byType(TransactionRow))
+      .map((row) => row.title)
+      .where((text) => text.isNotEmpty);
+  final leaders = tester
+      .widgetList<LeaderRow>(find.byType(LeaderRow))
+      .where((row) => row.onTap != null)
+      .map((row) => row.label)
+      .where((text) => text.isNotEmpty);
+  return [...rows, ...leaders];
 }
 
 /// A viewport tall enough that the whole screen is laid out at once.
@@ -305,11 +312,13 @@ void main() {
       );
       await settleUi(tester);
 
-      final tile = tester.widget<ListTile>(find.byType(ListTile).first);
-      expect((tile.title! as Text).data, 'Coffee with Priya');
+      final tile = tester.widget<TransactionRow>(
+        find.byType(TransactionRow).first,
+      );
+      expect(tile.title, 'Coffee with Priya');
       // The category AS LABELLED, which is what the row shows and therefore what
       // the search must look at.
-      final subtitle = (tile.subtitle! as Text).data!;
+      final subtitle = tile.meta;
       expect(subtitle, contains('Food'));
       // The row's OWN date, not today's: the date is displayed, so it must be
       // read off the tile rather than recomputed, or this asserts nothing.
@@ -326,15 +335,17 @@ void main() {
       // The amount off the transaction, not a literal. A hardcoded figure here
       // would keep asserting 450 after the fixture's amount changed, and would
       // then be testing the fixture rather than the row.
-      expect(
-        (tile.trailing! as Text).data,
-        contains(
-          sampleMonth(DateTime.now())
-              .firstWhere((t) => t.description == 'Coffee with Priya')
-              .amount
-              .toStringAsFixed(0),
+      final trailing = tester.widget<AmountText>(
+        find.descendant(
+          of: find.byType(TransactionRow).first,
+          matching: find.byType(AmountText),
         ),
       );
+      final coffee = sampleMonth(DateTime.now())
+          .firstWhere((t) => t.description == 'Coffee with Priya');
+      expect(trailing.value, coffee.amount);
+      // The row is an outflow, so it carries the outflow colour.
+      expect(trailing.tone, AmountTone.negative);
     });
 
     testWidgets('a search with no hits says so, and says WHY', (tester) async {
@@ -384,6 +395,102 @@ void main() {
       expect(find.byKey(const ValueKey('search-view-criteria')), findsNothing);
     });
 
+    testWidgets('Clear all drops the filters and keeps the typed query', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, _tallEnoughToBuildEveryRow);
+      await pumpSpendScreen(tester);
+      await openSearchView(tester);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('search-view-field')),
+        'coffee',
+      );
+      await settleUi(tester);
+      await tester.tap(find.byKey(const ValueKey('search-view-filters')));
+      await settleUi(tester);
+      await tester.enterText(
+        find.byKey(const ValueKey('search-min-amount')),
+        '400',
+      );
+      await tester.tap(find.byKey(const ValueKey('search-apply-filters')));
+      await settleUi(tester);
+
+      expect(find.byKey(const ValueKey('search-view-criteria')), findsOne);
+
+      await tester.tap(find.byKey(const ValueKey('search-view-clear-all')));
+      await settleUi(tester);
+
+      // The FILTERS are gone and the sheet is not reopened: clearing lives on
+      // the screen, not behind another tap into the filter sheet.
+      expect(find.byKey(const ValueKey('search-view-criteria')), findsNothing);
+      expect(find.byKey(const ValueKey('search-min-amount')), findsNothing);
+
+      // The text was not part of what "Clear all" cleared. Losing the query
+      // here would throw away the search the user was refining.
+      final field = tester.widget<TextField>(
+        find.byKey(const ValueKey('search-view-field')),
+      );
+      expect(field.controller!.text, 'coffee');
+      expect(visibleDescriptions(tester), hasLength(1));
+    });
+
+    testWidgets('Clear all sits inside the criteria wrap, not under the filter '
+        'button', (tester) async {
+      usePhoneLayout(tester, _tallEnoughToBuildEveryRow);
+      final semantics = tester.ensureSemantics();
+      await pumpSpendScreen(tester);
+      await openSearchView(tester);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('search-view-field')),
+        '180',
+      );
+      await settleUi(tester);
+      await tester.tap(find.byKey(const ValueKey('search-view-filters')));
+      await settleUi(tester);
+      await tester.enterText(
+        find.byKey(const ValueKey('search-min-amount')),
+        '180',
+      );
+      await tester.tap(find.byKey(const ValueKey('search-apply-filters')));
+      await settleUi(tester);
+
+      final clearAll = find.byKey(const ValueKey('search-view-clear-all'));
+      final criteria = find.byKey(const ValueKey('search-view-criteria'));
+      expect(clearAll, findsOneWidget);
+      expect(criteria, findsOneWidget);
+
+      // The regression this guards: "Clear all" was pinned to the far right of
+      // a Row, and on web the app-bar filter button's semantics box reached
+      // ~28dp below its 40dp visual box (the tooltip bubble was its own
+      // semantics node). `document.elementFromPoint` returned the filter button
+      // there and a real pointer click opened the sheet. Inside the wrap the
+      // button's box sits with the chips it clears, well left of that overlay;
+      // the badge and the tooltip bubble are gone from the widget itself.
+      //
+      // Flutter widget tests do not reproduce web semantics overlays, so the
+      // real proof is the documented CDP check; this test pins the layout and
+      // the accessible name that replaced the tooltip.
+      expect(
+        tester.getRect(criteria).contains(tester.getCenter(clearAll)),
+        isTrue,
+      );
+      expect(find.byType(Badge), findsNothing);
+      expect(
+        tester.getSemantics(find.byKey(const ValueKey('search-view-filters'))),
+        isSemantics(label: 'Amount and category filters', isButton: true),
+      );
+
+      // A tap at the button's visual centre must clear, not open the sheet.
+      await tester.tapAt(tester.getCenter(clearAll));
+      await settleUi(tester);
+
+      expect(find.byKey(const ValueKey('search-view-criteria')), findsNothing);
+      expect(find.byKey(const ValueKey('search-min-amount')), findsNothing);
+      semantics.dispose();
+    });
+
     testWidgets('an income result opens the INCOME detail', (tester) async {
       // Routed by the transaction's own kind, so an income row can never open
       // the expense editor and silently offer to edit the wrong record.
@@ -398,7 +505,7 @@ void main() {
       await settleUi(tester);
       expect(visibleDescriptions(tester), isNotEmpty);
 
-      await tester.tap(find.byType(ListTile).first);
+      await tester.tap(find.byType(TransactionRow).first);
       await settleUi(tester);
 
       expect(find.byType(IncomeDetailScreen), findsOne);
@@ -416,7 +523,7 @@ void main() {
       );
       await settleUi(tester);
 
-      await tester.tap(find.byType(ListTile).first);
+      await tester.tap(find.byType(TransactionRow).first);
       await settleUi(tester);
 
       expect(find.byType(ExpenseDetailScreen), findsOne);
@@ -506,6 +613,75 @@ void main() {
       expect(find.byKey(const ValueKey('search-view-criteria')), findsOne);
     });
 
+    testWidgets('each criteria chip can be removed on its own', (tester) async {
+      usePhoneLayout(tester, _tallEnoughToBuildEveryRow);
+      await pumpSpendScreen(tester);
+
+      await openSearchView(tester);
+      await tester.tap(find.byKey(const ValueKey('search-view-filters')));
+      await settleUi(tester);
+      await tester.enterText(
+        find.byKey(const ValueKey('search-min-amount')),
+        '400',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('search-max-amount')),
+        '1500',
+      );
+      // The category chips are below the fold on a phone; scrolling is what a
+      // user does to reach them.
+      final foodChip = find.byKey(
+        ValueKey('search-cat-expense:${ExpenseCategory.food.name}'),
+      );
+      await tester.ensureVisible(foodChip);
+      await tester.pump();
+      await tester.tap(foodChip);
+      final apply = find.byKey(const ValueKey('search-apply-filters'));
+      await tester.ensureVisible(apply);
+      await tester.pump();
+      await tester.tap(apply);
+      await settleUi(tester);
+
+      expect(find.byKey(const ValueKey('search-view-criteria')), findsOne);
+      expect(find.text('Food'), findsOne);
+      expect(find.byTooltip('Remove the amount filter'), findsOne);
+
+      // Drop the amount only: the Food criterion stays, so salary is still out
+      // but Coffee (below the old minimum) comes back.
+      await tester.tap(find.byTooltip('Remove the amount filter'));
+      await settleUi(tester);
+      expect(find.text('Food'), findsOne);
+      expect(visibleDescriptions(tester), contains('Coffee with Priya'));
+
+      // Drop the last criterion: the bar disappears with it.
+      await tester.tap(find.byTooltip('Remove this category from the search'));
+      await settleUi(tester);
+      expect(find.byKey(const ValueKey('search-view-criteria')), findsNothing);
+      expect(visibleDescriptions(tester), contains('March salary'));
+    });
+
+    testWidgets('the sort menu reorders the results', (tester) async {
+      usePhoneLayout(tester, _tallEnoughToBuildEveryRow);
+      await pumpSpendScreen(tester);
+      await openSearchView(tester);
+
+      // Newest first is the default: the 9th is the latest row.
+      expect(visibleDescriptions(tester).first, 'Coffee with Priya');
+
+      await tester.tap(find.byKey(const ValueKey('search-sort-menu')));
+      await settleUi(tester);
+      await tester.tap(find.text('Biggest first').last);
+      await settleUi(tester);
+      expect(visibleDescriptions(tester).first, 'March salary');
+
+      await tester.tap(find.byKey(const ValueKey('search-sort-menu')));
+      await settleUi(tester);
+      await tester.tap(find.text('Oldest first').last);
+      await settleUi(tester);
+      expect(visibleDescriptions(tester).first, 'March salary');
+      expect(visibleDescriptions(tester).last, 'Coffee with Priya');
+    });
+
     testWidgets('a category chip narrows to that category', (tester) async {
       usePhoneLayout(tester, _tallEnoughToBuildEveryRow);
       await pumpSpendScreen(tester);
@@ -516,7 +692,9 @@ void main() {
       // `travel.name` is not a const expression, so the key is built at runtime
       // rather than written as a literal that could drift from the enum.
       await tester.tap(
-        find.byKey(ValueKey('search-cat-${ExpenseCategory.travel.name}')),
+        find.byKey(
+          ValueKey('search-cat-expense:${ExpenseCategory.travel.name}'),
+        ),
       );
       await tester.tap(find.byKey(const ValueKey('search-apply-filters')));
       await settleUi(tester);
@@ -701,6 +879,170 @@ void main() {
     });
   });
 
+  group('the category filter lists every category the user has', () {
+    tearDown(() => CategoryRegistry.setCustomCategories(const []));
+
+    /// The fixture plus one custom expense and one custom income, filed under
+    /// their STABLE ids the way A3 writes them.
+    Future<TransactionProvider> pumpWithCustomCategories(
+      WidgetTester tester,
+    ) async {
+      final now = DateTime.now();
+      final provider = await pumpSpendScreen(
+        tester,
+        items: [
+          ...sampleMonth(now),
+          Expense(
+            amount: 80,
+            category: ExpenseCategory.other,
+            customCategoryName: 'Vinyl',
+            customCategoryId: 'custom:vinyl',
+            description: 'Record',
+            date: DateTime(now.year, now.month, 3),
+          ),
+          Income(
+            amount: 700,
+            category: 'custom:side gig',
+            description: 'A gig',
+            date: DateTime(now.year, now.month, 4),
+          ),
+        ],
+      );
+      // Registered through the provider so the static registry and storage agree,
+      // which is the state the sheet reads.
+      await tester.runAsync(() async {
+        await provider.addCustomCategory('Vinyl');
+        await provider.addCustomCategory('Side Gig', kind: CategoryKind.income);
+      });
+      await settleUi(tester);
+      return provider;
+    }
+
+    testWidgets(
+      'custom and income categories are offered, with a search field',
+      (tester) async {
+        usePhoneLayout(tester, TestViewports.phonePortrait);
+        await pumpWithCustomCategories(tester);
+
+        await openSearchView(tester);
+        await tester.tap(find.byKey(const ValueKey('search-view-filters')));
+        await settleUi(tester);
+
+        // More than twelve categories, so the least-UI answer is a search field
+        // rather than a second screen.
+        expect(find.byKey(const ValueKey('search-category-filter')), findsOne);
+
+        // Both halves of the ledger and the user's own categories.
+        expect(
+          find.byKey(const ValueKey('search-cat-income:salary')),
+          findsOne,
+        );
+        expect(
+          find.byKey(const ValueKey('search-cat-expense:custom:vinyl')),
+          findsOne,
+        );
+        expect(
+          find.byKey(const ValueKey('search-cat-income:custom:side gig')),
+          findsOne,
+        );
+
+        // The two Others are distinct chips with distinct labels: one cannot
+        // stand in for the other.
+        expect(
+          find.byKey(const ValueKey('search-cat-expense:other')),
+          findsOne,
+        );
+        expect(find.byKey(const ValueKey('search-cat-income:other')), findsOne);
+        expect(find.text('Other Income'), findsOne);
+
+        // It is a scrollable sheet and nothing overflows at the target viewport.
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'the search field narrows the categories without losing a tick',
+      (tester) async {
+        usePhoneLayout(tester, TestViewports.phonePortrait);
+        await pumpWithCustomCategories(tester);
+
+        await openSearchView(tester);
+        await tester.tap(find.byKey(const ValueKey('search-view-filters')));
+        await settleUi(tester);
+
+        final vinyl = find.byKey(
+          const ValueKey('search-cat-expense:custom:vinyl'),
+        );
+        await tester.ensureVisible(vinyl);
+        await tester.pump();
+        await tester.tap(vinyl);
+        await tester.pump();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('search-category-filter')),
+          'vinyl',
+        );
+        await settleUi(tester);
+
+        expect(
+          find.byKey(const ValueKey('search-cat-expense:custom:vinyl')),
+          findsOne,
+          reason:
+              'a selected chip must stay visible while the list is filtered',
+        );
+        expect(
+          find.byKey(const ValueKey('search-cat-expense:food')),
+          findsNothing,
+          reason: 'the field narrows the list it sits above',
+        );
+      },
+    );
+
+    testWidgets('an income chip filters income rows only', (tester) async {
+      usePhoneLayout(tester, _tallEnoughToBuildEveryRow);
+      await pumpWithCustomCategories(tester);
+
+      await openSearchView(tester);
+      await tester.tap(find.byKey(const ValueKey('search-view-filters')));
+      await settleUi(tester);
+
+      final salary = find.byKey(const ValueKey('search-cat-income:salary'));
+      await tester.ensureVisible(salary);
+      await tester.pump();
+      await tester.tap(salary);
+      final apply = find.byKey(const ValueKey('search-apply-filters'));
+      await tester.ensureVisible(apply);
+      await tester.pump();
+      await tester.tap(apply);
+      await settleUi(tester);
+
+      expect(visibleDescriptions(tester), ['March salary']);
+    });
+
+    testWidgets('a custom expense chip filters its stable id', (tester) async {
+      usePhoneLayout(tester, _tallEnoughToBuildEveryRow);
+      await pumpWithCustomCategories(tester);
+
+      await openSearchView(tester);
+      await tester.tap(find.byKey(const ValueKey('search-view-filters')));
+      await settleUi(tester);
+
+      final vinyl = find.byKey(
+        const ValueKey('search-cat-expense:custom:vinyl'),
+      );
+      await tester.ensureVisible(vinyl);
+      await tester.pump();
+      await tester.tap(vinyl);
+      final apply = find.byKey(const ValueKey('search-apply-filters'));
+      await tester.ensureVisible(apply);
+      await tester.pump();
+      await tester.tap(apply);
+      await settleUi(tester);
+
+      expect(visibleDescriptions(tester), ['Record']);
+    });
+  });
+
   group('layout', () {
     for (final viewport in [
       TestViewports.phonePortrait,
@@ -734,10 +1076,18 @@ void main() {
           '20000',
         );
         await settleUi(tester);
-        await tester.tap(
-          find.byKey(ValueKey('search-cat-${ExpenseCategory.food.name}')),
+        // The sheet now has a sort control too; at 360x640 the category chips
+        // and the action are below the fold. Scrolling is what a user does.
+        final foodChip = find.byKey(
+          ValueKey('search-cat-expense:${ExpenseCategory.food.name}'),
         );
-        await tester.tap(find.byKey(const ValueKey('search-apply-filters')));
+        await tester.ensureVisible(foodChip);
+        await tester.pump();
+        await tester.tap(foodChip);
+        final apply = find.byKey(const ValueKey('search-apply-filters'));
+        await tester.ensureVisible(apply);
+        await tester.pump();
+        await tester.tap(apply);
         await settleUi(tester);
 
         // All three criteria are showing at once, which is the case that

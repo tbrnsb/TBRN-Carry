@@ -8,6 +8,10 @@ import 'package:daily_companion/providers/transaction_provider.dart';
 
 import 'seed_fixture.dart';
 
+import 'package:clock/clock.dart';
+import 'package:daily_companion/providers/settings_provider.dart';
+import 'package:daily_companion/utils/civil_calendar.dart';
+
 import 'package:daily_companion/services/storage_service.dart';
 
 import 'visual_smoke_test.dart' show initTestStorage;
@@ -116,6 +120,60 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await StorageService().clear();
   });
+
+  test(
+    'Poush starts on day one and includes the January part of the ledger',
+    () async {
+      final original = CivilCalendar.display;
+      addTearDown(() {
+        CivilCalendar.display = original;
+      });
+      final settings = SettingsProvider();
+      final ledger = TransactionProvider(settings: settings);
+      addTearDown(ledger.dispose);
+      const bs = CivilCalendar.bs;
+      final start = bs.date(2083, 9);
+      final end = bs.date(2083, 10);
+      await ledger.loadMonthContaining(start);
+      for (final d in [
+        shiftDay(start, -1),
+        start,
+        DateTime(2027, 1, 1),
+        shiftDay(end, -1),
+        end,
+      ]) {
+        await ledger.addTransaction(
+          Expense(
+            date: d,
+            category: ExpenseCategory.food,
+            amount: 100,
+            description: 'BS test',
+          ),
+        );
+      }
+      await settings.setDisplayCalendar(bs);
+      await ledger.loadMonthContaining(DateTime(2027, 1, 1));
+      expect(ledger.currentMonth, start);
+      expect(bs.range(start), 'Poush 2083 BS');
+      expect(ledger.periodEntryCount, 3);
+      expect(
+        ledger.periodTotalsByCurrencyForMonth(start).values.single.expenses,
+        300,
+      );
+      await withClock(Clock.fixed(DateTime(2027, 1, 17)), () async {
+        expect(ledger.canGoToNextMonth, isTrue);
+        await ledger.nextMonth();
+        expect(ledger.canGoToNextMonth, isFalse);
+      });
+      expect(ledger.currentMonth, end);
+      expect(ledger.periodEntryCount, 1);
+      await ledger.previousMonth();
+      expect(ledger.currentMonth, start);
+      await settings.setDisplayCalendar(CivilCalendar.ad);
+      expect(ledger.currentMonth, DateTime(2026, 12));
+      expect(ledger.periodEntryCount, 2);
+    },
+  );
 
   group('the four-case table, against the view', () {
     // THE CONTRACT, asserted against `_viewTransactions` rather than against

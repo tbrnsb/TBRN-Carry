@@ -1,14 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/budget_provider.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
+import 'package:daily_companion/providers/savings_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/screens/budgets/budgets_screen.dart';
+import 'package:daily_companion/theme/app_tokens.dart';
+import 'package:daily_companion/widgets/app_motion.dart';
+import 'package:daily_companion/widgets/edition.dart';
+import 'package:daily_companion/widgets/leader_row.dart';
 
 import 'seed_fixture.dart';
 
@@ -18,17 +26,18 @@ import 'package:daily_companion/theme/app_theme.dart';
 import 'test_viewports.dart';
 import 'visual_smoke_test.dart' show initTestStorage;
 
-/// The money figure out of the category row's caption, parsed back to a number.
+/// The money figure out of the category LEADER row, parsed back to a number.
 ///
-/// Read from the CAPTION rather than from the provider: the caption is what the
-/// user sees, and a test that read the model instead would pass while the screen
-/// showed the wrong figure. [period] names the row explicitly, so this can never
-/// quietly read the previous period's reading after the control switched.
+/// Read from the rendered value rather than from the provider: the row is what
+/// the user sees, and a test that read the model instead would pass while the
+/// screen showed the wrong figure. [period] names the row explicitly, so this
+/// can never quietly read the previous period's reading after the control
+/// switched.
 double _foodTotal(WidgetTester tester, BudgetPeriod period) {
-  final caption = tester.widget<Text>(
-    find.byKey(ValueKey('budget-caption-cat:food:${period.name}')),
+  final spent = tester.widget<Text>(
+    find.byKey(ValueKey('budget-spent-cat:food:${period.name}')),
   );
-  final match = RegExp(r'([\d,]+(?:\.\d+)?)').firstMatch(caption.data!);
+  final match = RegExp(r'([\d,]+(?:\.\d+)?)').firstMatch(spent.data!);
   return double.parse(match!.group(1)!.replaceAll(',', ''));
 }
 
@@ -66,45 +75,59 @@ Expense _expense(
 /// The storage-key middle segment for the all-categories budget.
 const allKey = allCategoriesKey;
 
-/// The category labels the budgets dropdown is offering, in order.
-/// The `(id, label)` pairs the budgets dropdown is offering, in order.
-List<(String, String)> _categoryValues(WidgetTester tester) => tester
-    .widget<DropdownButton<String>>(
-      find
-          .descendant(
-            of: find.byKey(const ValueKey('budget-category-select')),
-            matching: find.byType(DropdownButton<String>),
-          )
-          .first,
-    )
-    .items!
-    .whereType<DropdownMenuItem<String>>()
-    .map((item) => (item.value!, (item.child as Text).data!))
-    .toList();
-
-List<String> _categoryLabels(WidgetTester tester) => tester
-    .widget<DropdownButton<String>>(
-      find
-          .descendant(
-            of: find.byKey(const ValueKey('budget-category-select')),
-            matching: find.byType(DropdownButton<String>),
-          )
-          .first,
-    )
-    .items!
-    .whereType<DropdownMenuItem<String>>()
-    .map((item) => (item.child as Text).data!)
-    .toList();
-
-Future<void> selectCategory(WidgetTester tester, String label) async {
-  await tester.tap(find.byKey(const ValueKey('budget-category-select')));
+/// Scrolls the budgets list until the leader row for [name] is on screen.
+///
+/// Every category has its own row now, so reaching one is a scroll, not a
+/// dropdown selection. The row itself is the control: its Set limit/Edit limit
+/// action opens the same editor the picker used to.
+Future<void> revealCategory(WidgetTester tester, String name) async {
+  await tester.scrollUntilVisible(
+    find.widgetWithText(LeaderRow, name),
+    250,
+    scrollable: find.byType(Scrollable).first,
+  );
   await settleUi(tester);
-  await tester.tap(find.text(label).last);
+}
+
+/// Opens the "Other categories (N)" disclosure.
+///
+/// The unspent, unlimited categories are collapsed by default, so a test that
+/// needs one of them opens the section the way a reader does.
+Future<void> revealOtherCategories(WidgetTester tester) async {
+  await tester.scrollUntilVisible(
+    find.byKey(const ValueKey('budget-other-toggle')),
+    250,
+    scrollable: find.byType(Scrollable).first,
+  );
+  await settleUi(tester);
+  final toggle = find.byKey(const ValueKey('budget-other-toggle'));
+  final collapsed = find.widgetWithText(LeaderRow, 'Food').evaluate().isEmpty;
+  if (collapsed) await tester.tap(toggle);
+  await settleUi(tester);
+}
+
+/// Scrolls back up to the period control after reading a category row.
+///
+/// The rows are one long list now, so a test that checks both a lower
+/// category and the period control has to travel between them the way a
+/// reader does — the control is not pinned.
+Future<void> revealPeriodControl(WidgetTester tester) async {
+  await tester.scrollUntilVisible(
+    find.byKey(const ValueKey('budget-period-control')),
+    -250,
+    scrollable: find.byType(Scrollable).first,
+  );
   await settleUi(tester);
 }
 
 void main() {
   setUpAll(() async {
+    // The app's face, not Ahem: under the test font every glyph is a full em,
+    // so "All categories" measures twice its real width and the label cap
+    // question becomes a measurement of the test font.
+    final font = FontLoader('Bricolage')
+      ..addFont(rootBundle.load('assets/fonts/BricolageGrotesque.ttf'));
+    await font.load();
     await initTestStorage();
   });
 
@@ -392,6 +415,60 @@ void main() {
       expect(index.forCategory(ExpenseCategory.travel), 250);
       // The April record is outside the window.
       expect(index.totalSpendCategory(ExpenseCategory.food.name), 100);
+    });
+
+    test('a day and week anchor measure the day they are GIVEN, not the 1st', () async {
+      // 20 May 2024 was a Monday. The accessor used to normalize the anchor to
+      // DateTime(y, m) before window(), so a DAY budget anchored on the 20th
+      // measured the 1st, and a WEEK budget measured the week containing the
+      // 1st. Different amounts make the misread visible: 250 on the 20th,
+      // 400 on the 1st.
+      final provider = TransactionProvider();
+      await provider.loadTransactionsForMonth(2024, 5);
+      await provider.addTransaction(
+        _expense(250, ExpenseCategory.food, date: DateTime(2024, 5, 20, 9)),
+      );
+      await provider.addTransaction(
+        _expense(400, ExpenseCategory.food, date: DateTime(2024, 5, 1, 9)),
+      );
+
+      // DAY anchored on the 20th counts the 20th only.
+      expect(
+        provider
+            .spendIndex(period: BudgetPeriod.day, anchor: DateTime(2024, 5, 20))
+            .total,
+        250,
+      );
+      // WEEK anchored on the 20th is the week containing the 20th
+      // (Mon 20 – Sun 26), which the 1st's 400 falls outside.
+      expect(
+        provider
+            .spendIndex(
+              period: BudgetPeriod.week,
+              anchor: DateTime(2024, 5, 20),
+            )
+            .total,
+        250,
+      );
+      // MONTH and YEAR ignore the day, so both records are in both windows.
+      expect(
+        provider
+            .spendIndex(
+              period: BudgetPeriod.month,
+              anchor: DateTime(2024, 5, 20),
+            )
+            .total,
+        650,
+      );
+      expect(
+        provider
+            .spendIndex(
+              period: BudgetPeriod.year,
+              anchor: DateTime(2024, 5, 20),
+            )
+            .total,
+        650,
+      );
     });
 
     test('a period wider than the loaded month is not answered off one month', () async {
@@ -743,6 +820,7 @@ void main() {
             ChangeNotifierProvider<TransactionProvider>.value(value: provider),
             ChangeNotifierProvider<SettingsProvider>.value(value: settings),
             ChangeNotifierProvider<BudgetProvider>.value(value: budgets),
+            ChangeNotifierProvider(create: (_) => SavingsProvider()),
             ChangeNotifierProvider(create: (_) => JourneyProvider()),
           ],
           child: MaterialApp(
@@ -756,57 +834,187 @@ void main() {
       return provider;
     }
 
-    testWidgets('ONE category is the subject, and an unset one says so', (
+    testWidgets('All leads, and an unset all-categories cap says so', (
       tester,
     ) async {
-      // A limit is a question about ONE subject. The screen used to list every
-      // category with its own bar, which is a dashboard: nine readings and no way
-      // to tell which was the subject.
-      //
-      // The default subject is ALL, not Food. A cap on everything in the period
-      // is what most people mean, and it used to be unreachable — every budget
-      // on this screen was somebody else's single category.
+      // The aggregate is the first spend reading: a cap on everything in the
+      // period is what most people mean. Every category has its own leader row
+      // below it, at every count — there is no picker over the same list.
       usePhoneLayout(tester, TestViewports.phonePortrait);
       await pump(tester);
 
+      // The whole row is the control that sets the limit, so the unset state
+      // is still one tap away — and the aggregate prints its total rather
+      // than "No limit", because a total of nothing is still a reading.
+      expect(find.byKey(ValueKey('budget-edit-cat:$allKey:month')), findsOne);
       expect(
         find.byKey(ValueKey('budget-percent-cat:$allKey:month')),
-        findsOne,
+        findsNothing,
+        reason: 'the row is one line: no percentage, no bar',
       );
       expect(find.text('All categories'), findsWidgets);
-      // And only that one. If a second subject's row is ever rendered, this is
-      // the assertion that catches it.
-      for (final category in budgetableCategories()) {
-        expect(
-          find.byKey(ValueKey('budget-percent-cat:${category.name}:month')),
-          findsNothing,
-          reason: '${category.name} is not the subject, so it has no row',
-        );
-      }
-      // An unset limit says so rather than showing a percentage of nothing.
-      expect(find.textContaining('no limit set'), findsOne);
+      expect(find.text('Everything you spend'), findsNothing);
+      // The aggregate's right-hand side is its total, not "No limit".
+      expect(find.byKey(const ValueKey('budget-total-line')), findsOneWidget);
+      expect(find.textContaining('No limit set'), findsNothing);
     });
 
-    testWidgets('the category list starts with All, then the built-ins', (
+    testWidgets('at 360dp the All row carries no clipped caption', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phoneSmall);
+      await pump(tester);
+
+      final all = find.byKey(const ValueKey('budget-edit-cat:$allKey:month'));
+      expect(all, findsOneWidget);
+
+      // No caption under the label at all, so there is nothing that can be
+      // ellipsized there. Read from the rendered row as well as the widget
+      // field, so a caption added by the caller could not slip past.
+      final texts = find
+          .descendant(of: all, matching: find.byType(Text))
+          .evaluate()
+          .map((e) => (e.widget as Text).data)
+          .whereType<String>()
+          // The leader's own dot run is a Text child of the row; it is the
+          // leader, not a caption.
+          .where((text) => !text.startsWith('. '))
+          .toList();
+      expect(texts.first, 'All categories');
+      expect(
+        texts.where(
+          (text) => text != 'All categories' && !RegExp(r'\d').hasMatch(text),
+        ),
+        isEmpty,
+        reason: 'the row is the label and the amount, nothing between',
+      );
+      expect(find.byKey(const ValueKey('budget-row-subtitle')), findsNothing);
+    });
+
+    testWidgets('1.3x text keeps the All label whole at 360dp', (tester) async {
+      // The 1.3x audit caught this row as "All cate...": the label cap was half
+      // the group's width and the words need about 0.57 of it. The wider cap
+      // may shorten the dotted leader, never the value.
+      usePhoneLayout(tester, TestViewports.phoneSmall);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pump(
+        tester,
+        items: [_expense(1250.50, ExpenseCategory.food, description: 'Lunch')],
+      );
+
+      final all = find.byKey(const ValueKey('budget-edit-cat:$allKey:month'));
+      expect(all, findsOneWidget);
+      final label = find.descendant(
+        of: all,
+        matching: find.text('All categories'),
+      );
+      final paragraph = tester.renderObject<RenderParagraph>(label);
+      expect(
+        paragraph.didExceedMaxLines,
+        isFalse,
+        reason: 'the All row must print its name whole at 1.3x',
+      );
+
+      final total = find.byKey(const ValueKey('budget-total-line'));
+      expect(total, findsOneWidget);
+      final rowRect = tester.getRect(all);
+      final listRect = tester.getRect(find.byType(ListView));
+      if (isDaypass) {
+        expect(
+          tester.getRect(total).left,
+          closeTo(tester.getRect(label).left, 1),
+        );
+        expect(rowRect.left, closeTo(listRect.left + AppSpacing.md + 18, 1));
+      } else {
+        expect(tester.getRect(total).right, closeTo(rowRect.right, 1));
+        expect(rowRect.right, closeTo(listRect.right - AppSpacing.md - 14, 1));
+      }
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+      'dots centre on labels and controls align to their containers',
+      (tester) async {
+        usePhoneLayout(tester, TestViewports.phoneSmall);
+        await pump(
+          tester,
+          items: [
+            _expense(1250.50, ExpenseCategory.food, description: 'Lunch'),
+          ],
+        );
+
+        final category = isDaypass ? 'Food' : 'All categories';
+        final row = find.widgetWithText(LeaderRow, category);
+        final label = find.descendant(of: row, matching: find.text(category));
+        final dot = find.byKey(
+          ValueKey(
+            isDaypass
+                ? 'budget-dot-cat:food:month'
+                : 'budget-dot-cat:$allKey:month',
+          ),
+        );
+        expect(dot, findsOneWidget);
+
+        final labelRect = tester.getRect(label);
+        final dotRect = tester.getRect(dot);
+        // The dot is a bullet on the reading line, not a mark riding the top of
+        // the row's box.
+        expect(
+          dotRect.center.dy,
+          closeTo(labelRect.center.dy, 4),
+          reason: 'the category dot must centre with its label',
+        );
+
+        final listRight = tester.getRect(find.byType(ListView)).right;
+        final aligned = isDaypass
+            ? find.byKey(const ValueKey('budget-spent-cat:food:month'))
+            : find.byKey(const ValueKey('budget-total-line'));
+        expect(
+          tester.getRect(aligned).right,
+          closeTo(listRight - AppSpacing.md - (isDaypass ? 0 : 14), 1),
+        );
+
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey('budget-other-toggle')),
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await settleUi(tester);
+        final chevron = tester.getRect(
+          find.descendant(
+            of: find.byKey(const ValueKey('budget-other-toggle')),
+            matching: find.byIcon(Icons.expand_more_rounded),
+          ),
+        );
+        expect(chevron.right, closeTo(listRight - AppSpacing.md, 1.0));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('the list starts with All, then every built-in category', (
       tester,
     ) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
       await pump(tester);
 
-      // "All" FIRST. It is the default subject and the thing most people mean by
-      // a budget, and it used to be unreachable: every budget on this screen was
-      // somebody else's single category.
-      //
-      // Read from the widget's `items` rather than the built tree: an open
-      // DropdownButton only builds the SELECTED item until the menu is up, so
-      // asserting on the tree would test the dropdown's laziness, not the list.
-      final labels = _categoryLabels(tester);
+      // "All" FIRST. It is the aggregate and the thing most people mean by a
+      // budget. Read from the rendered rows, in order, because the rows are
+      // the reading now — there is no picker list to inspect separately.
+      final all = find.byKey(const ValueKey('budget-edit-cat:$allKey:month'));
+      expect(all, findsOneWidget);
 
-      expect(labels.first, 'All categories');
-      expect(labels, contains('Food'));
-      expect(labels, contains('Travel'));
+      // Every unspent, unlimited category sits under one disclosure now —
+      // the list above it is the categories with a reading.
+      expect(find.byKey(const ValueKey('budget-other-toggle')), findsOneWidget);
+      await revealOtherCategories(tester);
+      final food = find.widgetWithText(LeaderRow, 'Food');
+      expect(food, findsOneWidget);
+
+      await revealCategory(tester, 'Travel');
+      expect(find.widgetWithText(LeaderRow, 'Travel'), findsOneWidget);
       // Nothing invented appears when there is no custom spending.
-      expect(labels.any((l) => l == 'Coffee'), isFalse);
+      expect(find.widgetWithText(LeaderRow, 'Coffee'), findsNothing);
     });
 
     testWidgets('a category added to an expense is offered as a budget', (
@@ -826,47 +1034,57 @@ void main() {
           ),
         ],
         // The device had BOTH: spending filed it as `suggested:coffee` and the
-        // recent list as `custom:coffee`, so the dropdown showed Coffee twice.
+        // recent list as `custom:coffee`, so the list showed Coffee twice.
         recentCustomCategories: const ['Coffee'],
       );
 
+      await revealCategory(tester, 'Coffee');
+      final coffeeRow = find.widgetWithText(LeaderRow, 'Coffee');
       expect(
-        _categoryLabels(tester),
-        contains('Coffee'),
+        coffeeRow,
+        findsOneWidget,
         reason: 'a category spent on must be budgetable',
       );
 
-      await tester.tap(find.byKey(const ValueKey('budget-category-select')));
-      await settleUi(tester);
-      await tester.tap(find.text('Coffee').last);
-      await settleUi(tester);
-
-      // And it reads its OWN money, not the whole of `other`.
-      //
-      // The id is read back from the list rather than written here: a custom
+      // And it reads its OWN money, not the whole of `other`. The id is read
+      // back from the row's own amount key rather than written here: a custom
       // category whose name matches one the app suggests is filed under
-      // `suggested:coffee` so it keeps that icon, so hardcoding `custom:` would
-      // be asserting a storage detail the registry is allowed to choose.
-      final coffeeId = _categoryValues(tester).firstWhere(
-        (e) => e.$2 == 'Coffee',
-        orElse: () => throw StateError('Coffee is not in the list'),
+      // `suggested:coffee` so it keeps that icon, and hardcoding `custom:`
+      // would be asserting a storage detail the registry is allowed to choose.
+      final spent = tester
+          .widgetList<Text>(
+            find.descendant(of: coffeeRow, matching: find.byType(Text)),
+          )
+          .firstWhere((text) {
+            final key = text.key;
+            return key is ValueKey<String> &&
+                key.value.startsWith('budget-spent-cat:');
+          });
+      final storageKey = (spent.key! as ValueKey<String>).value.substring(
+        'budget-spent-'.length,
       );
       expect(
-        find.byKey(ValueKey('budget-percent-cat:${coffeeId.$1}:month')),
+        find.byKey(ValueKey('budget-edit-$storageKey')),
         findsOne,
+        reason: 'the Coffee row is its own subject and opening it sets a limit',
       );
+      // ONE LINE: dot, name, leader, amount. No caption, no subtitle.
+      expect(find.byKey(ValueKey('budget-caption-$storageKey')), findsNothing);
+      expect(find.text('Your own category'), findsNothing);
+      // Tapping the row opens the existing limit editor.
+      await tester.tap(find.byKey(ValueKey('budget-edit-$storageKey')));
+      await settleUi(tester);
+      expect(find.byKey(const ValueKey('limit-editor-field')), findsOneWidget);
 
       // ONCE. The device showed "Coffee" TWICE: the spending key was
       // `suggested:coffee` while the recent-name key was `custom:coffee`, and a
       // set of IDS cannot know they are the same category. Two entries means two
       // separate budgets for one thing.
       expect(
-        _categoryLabels(tester).where((l) => l == 'Coffee').length,
-        1,
+        find.widgetWithText(LeaderRow, 'Coffee'),
+        findsOneWidget,
         reason: 'a category is identified by its name, so it is listed once',
       );
-      expect(find.byKey(const ValueKey('budget-row-subtitle')), findsOne);
-      expect(find.text('Your own category'), findsOne);
     });
 
     testWidgets('an all-categories limit is a limit on the total', (
@@ -890,60 +1108,137 @@ void main() {
         ],
       );
 
-      // The default subject, showing the period TOTAL against the cap.
+      // The aggregate carries the period TOTAL, and its row is the editor
+      // for the total's cap.
       expect(
-        find.byKey(const ValueKey('budget-percent-cat:$allKey:month')),
+        find.byKey(const ValueKey('budget-tune-cat:$allKey:month')),
         findsOne,
       );
-      // 500 of 1000, which is the sum — not one category's share of it.
-      expect(find.text('50%'), findsWidgets);
+      final total = tester.widget<Text>(
+        find.byKey(const ValueKey('budget-total-line')),
+      );
+      expect(total.data, contains('500'));
+      // The cap itself is read in the sheet the row opens.
+      await tester.tap(
+        find.byKey(const ValueKey('budget-tune-cat:$allKey:month')),
+      );
+      await settleUi(tester);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('limit-editor-field')))
+            .controller!
+            .text,
+        '1000',
+      );
     });
 
-    testWidgets('there is exactly ONE category control, not two', (
+    testWidgets('there is ONE reading, not a picker over a second reading', (
       tester,
     ) async {
-      // The control set is a decision, and two category controls means the user
-      // can change the category two ways and be unsure which one took.
+      // The control set is a decision. A category picker over the same list
+      // was two controls for one thing — and it duplicated the aggregate, which
+      // already states the total. The rows themselves are the reading.
       usePhoneLayout(tester, TestViewports.phonePortrait);
       await pump(tester);
 
-      expect(find.byKey(const ValueKey('budget-category-select')), findsOne);
-      // No chip row of categories anywhere: the dropdown is the selector.
+      expect(
+        find.byKey(const ValueKey('budget-category-select')),
+        findsNothing,
+        reason: 'the dropdown is gone; every category is a leader row',
+      );
+      // No chip row of categories either.
       for (final category in budgetableCategories()) {
         expect(
           find.byKey(ValueKey('budget-category-chip-${category.name}')),
           findsNothing,
         );
       }
+      // The aggregate is still the FIRST row; categories with a reading
+      // follow it, and the rest are one disclosure below.
+      expect(find.byKey(const ValueKey('budget-total-line')), findsOne);
+      await revealOtherCategories(tester);
+      await revealCategory(tester, 'Food');
+      expect(find.widgetWithText(LeaderRow, 'Food'), findsOneWidget);
     });
 
-    testWidgets('the period control is the hero, and names its range', (
+    testWidgets('the period and named range lead the category readings', (
       tester,
     ) async {
-      usePhoneLayout(tester, TestViewports.phonePortrait);
+      // A tall canvas so the aggregate and the first category row are both
+      // laid out: this test is about the ORDER on the page, not the fold.
+      usePhoneLayout(tester, const Size(412, 1600));
       await pump(tester);
 
-      // Above the fold, so it decides what everything below means.
-      expect(find.byKey(const ValueKey('budget-period-control')), findsOne);
-      final control = tester.getTopLeft(
-        find.byKey(const ValueKey('budget-period-control')),
+      final control = find.byKey(const ValueKey('budget-period-control'));
+      final range = find.byKey(const ValueKey('budget-range-label'));
+      expect(control, findsOne);
+      expect(range, findsOne);
+      expect(
+        tester.getTopLeft(range).dy,
+        lessThan(tester.getTopLeft(control).dy),
       );
-      final subject = tester.getTopLeft(
-        find.byKey(ValueKey('budget-percent-cat:$allKey:month')),
+
+      // The aggregate leads the spend section, and its leader row carries the
+      // one total. The header no longer prints a second one.
+      expect(find.byKey(const ValueKey('budget-total-line')), findsOne);
+      final total = tester.getTopLeft(
+        find.byKey(const ValueKey('budget-total-line')),
+      );
+      final totalLine = tester.widget<Text>(
+        find.byKey(const ValueKey('budget-total-line')),
+      );
+      expect(totalLine.data, contains('Rs.'));
+      await revealOtherCategories(tester);
+      await revealCategory(tester, 'Food');
+      final food = tester.getTopLeft(find.widgetWithText(LeaderRow, 'Food'));
+      expect(tester.getTopLeft(control).dy, lessThan(food.dy));
+      expect(
+        total.dy,
+        lessThan(food.dy),
+        reason: 'All categories is the first spend reading',
       );
       expect(
-        control.dy,
-        lessThan(subject.dy),
-        reason: 'the period decides what the reading below it means',
+        find.textContaining('spent'),
+        findsNothing,
+        reason: 'the removed header total must not come back beside the row',
       );
-
-      // The range is named, so "This week" is never a label to interpret.
-      final range = find.byKey(const ValueKey('budget-range-label'));
-      expect(range, findsOne);
-      expect(find.textContaining('spent in total'), findsOne);
     });
 
-    testWidgets('a set limit turns the row into a percentage and a bar', (
+    testWidgets('the four period segments stay on one line at 360dp', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phoneSmall);
+      await pump(tester);
+
+      final control = tester.getSize(
+        find.byKey(const ValueKey('budget-period-control')),
+      );
+      // A wrapped label ("Mo/nth") pushes the control past the single-row
+      // height the tab sets.
+      expect(control.height, lessThanOrEqualTo(48));
+      // Every segment label is present whole.
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('budget-period-control')),
+          matching: find.text('Month'),
+        ),
+        findsOne,
+      );
+      // And nothing is clipped by a selection check: the default check icon
+      // ate the selected segment's room, rendering "Month" as "Mon" at 360.
+      // The selection is already filled, so the icon is redundant.
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('budget-period-control')),
+          matching: find.byIcon(Icons.check),
+        ),
+        findsNothing,
+        reason: 'the selected segment shows its fill, not a check icon',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a set limit draws the bar and says what is left', (
       tester,
     ) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
@@ -960,15 +1255,140 @@ void main() {
         items: [_expense(250, ExpenseCategory.food, date: now)],
       );
 
-      await selectCategory(tester, 'Food');
+      await revealCategory(tester, 'Food');
 
-      expect(find.byKey(const ValueKey('budget-bar-cat:food:month')), findsOne);
-      expect(
-        find.byKey(const ValueKey('budget-percent-cat:food:month')),
-        findsWidgets,
+      // The row still carries its amount, and now a thin bar plus the one
+      // sentence the amount alone did not state: what is left.
+      final amount = tester.widget<Text>(
+        find.byKey(const ValueKey('budget-spent-cat:food:month')),
       );
-      // 250 of 1000.
-      expect(find.text('25%', skipOffstage: false), findsWidgets);
+      expect(amount.data, contains('250'));
+
+      final barFinder = find.byKey(const ValueKey('budget-bar-cat:food:month'));
+      expect(barFinder, findsOneWidget);
+      expect(tester.widget<AppProgressBar>(barFinder).value, 0.25);
+
+      final caption = tester.widget<Text>(
+        find.byKey(const ValueKey('budget-caption-cat:food:month')),
+      );
+      expect(caption.data, 'Budget left: Rs. 750.00');
+      expect(
+        caption.textAlign,
+        TextAlign.end,
+        reason: 'the money sentence sits under the amount it qualifies',
+      );
+      final tokens = AppTokens.of(tester.element(barFinder));
+      expect(
+        tester.widget<AppProgressBar>(barFinder).color,
+        tokens.primary,
+        reason: 'plenty of room is the ordinary accent, not a warning',
+      );
+    });
+
+    testWidgets('80% or more is the warning state', (tester) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final now = DateTime.now();
+      final budgets = (await tester.runAsync(() async {
+        final b = BudgetProvider();
+        await b.setLimit(label: 'food', amount: 1000);
+        return b;
+      }))!;
+      await pump(
+        tester,
+        budgetProvider: budgets,
+        items: [_expense(850, ExpenseCategory.food, date: now)],
+      );
+      await revealCategory(tester, 'Food');
+
+      final bar = find.byKey(const ValueKey('budget-bar-cat:food:month'));
+      final tokens = AppTokens.of(tester.element(bar));
+      expect(
+        tester.widget<AppProgressBar>(bar).color,
+        tokens.warning,
+        reason: 'the last fifth of a limit is a warning, not the normal accent',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey('budget-caption-cat:food:month')),
+            )
+            .data,
+        'Budget left: Rs. 150.00',
+      );
+    });
+
+    testWidgets('a passed limit is the expense colour and says over', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final now = DateTime.now();
+      final budgets = (await tester.runAsync(() async {
+        final b = BudgetProvider();
+        await b.setLimit(label: 'food', amount: 1000);
+        return b;
+      }))!;
+      await pump(
+        tester,
+        budgetProvider: budgets,
+        items: [_expense(1200, ExpenseCategory.food, date: now)],
+      );
+      await revealCategory(tester, 'Food');
+
+      final bar = find.byKey(const ValueKey('budget-bar-cat:food:month'));
+      final tokens = AppTokens.of(tester.element(bar));
+      expect(
+        tester.widget<AppProgressBar>(bar).color,
+        tokens.expense,
+        reason: 'a passed limit uses the money-out colour',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey('budget-caption-cat:food:month')),
+            )
+            .data,
+        'Over budget: Rs. 200.00',
+      );
+    });
+
+    testWidgets('the limit sheet carries one meta line and no explanation', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final now = DateTime.now();
+      final budgets = (await tester.runAsync(() async {
+        final b = BudgetProvider();
+        await b.setLimit(label: 'food', amount: 1000);
+        return b;
+      }))!;
+      await pump(
+        tester,
+        budgetProvider: budgets,
+        items: [_expense(250, ExpenseCategory.food, date: now)],
+      );
+
+      await revealCategory(tester, 'Food');
+      await tester.tap(
+        find.byKey(const ValueKey('budget-tune-cat:food:month')),
+      );
+      await settleUi(tester);
+
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('limit-editor-spent')))
+            .data,
+        'Spent Rs. 250.00 · '
+        '${DateFormat.yMMMd().format(DateTime(now.year, now.month))} – '
+        '${DateFormat.yMMMd().format(DateTime(now.year, now.month + 1, 0))}',
+      );
+      expect(find.text('Applies every month.'), findsOneWidget);
+      expect(
+        find.textContaining('The period is the reset'),
+        findsNothing,
+        reason: 'the explanation belongs in Help, not above the field',
+      );
+      expect(find.byKey(const ValueKey('limit-editor-field')), findsOneWidget);
+      expect(find.byKey(const ValueKey('limit-editor-save')), findsOneWidget);
     });
 
     testWidgets('no bar is drawn for a category with no limit', (tester) async {
@@ -984,7 +1404,8 @@ void main() {
         find.byKey(const ValueKey('budget-bar-cat:food:month')),
         findsNothing,
       );
-      expect(find.text('No limit', skipOffstage: false), findsWidgets);
+      // The absence is the button that fixes it.
+      expect(find.byKey(ValueKey('budget-edit-cat:$allKey:month')), findsOne);
     });
 
     testWidgets('the period control changes the window the figures come from', (
@@ -1007,11 +1428,24 @@ void main() {
 
       // Food is the subject, so the figures below are food's. The default
       // subject is "All" and this test is about one category's window.
-      await selectCategory(tester, 'Food');
+      await revealCategory(tester, 'Food');
 
       final monthTotal = _foodTotal(tester, BudgetPeriod.month);
-      await tester.tap(find.text('Year'));
+      // The savings section above has its own Day/Month/Year tabs, so the
+      // budget's segment is named explicitly rather than by bare text.
+      await revealPeriodControl(tester);
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('budget-period-control')),
+          matching: find.text('Year'),
+        ),
+      );
       await settleUi(tester);
+      // The range line now names a year, read through [BudgetPeriodX.window]
+      // rather than recomputed here. Read before scrolling down to the row:
+      // the control and its range line are one header.
+      expect(find.byKey(const ValueKey('budget-range-label')), findsOne);
+      await revealCategory(tester, 'Food');
 
       // The year window still contains today AND last month, so the reading must
       // grow. A control that does not change the figure is not a control.
@@ -1020,9 +1454,80 @@ void main() {
         greaterThan(monthTotal),
         reason: 'the year window covers last month, this month does not',
       );
-      // And the range line now names a year, read through [BudgetPeriodX.window]
-      // rather than recomputed here.
-      expect(find.byKey(const ValueKey('budget-range-label')), findsOne);
+    });
+
+    testWidgets('Day and Week measure today, Month and Year the browsed month', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final now = DateTime.now();
+      final first = DateTime(now.year, now.month, 1);
+      // The same Monday-start week the week window uses, containing today.
+      final monday = DateTime(
+        now.year,
+        now.month,
+        now.day,
+      ).subtract(Duration(days: now.weekday - 1));
+      final firstInWeek = !first.isBefore(monday);
+      // A run on the 1st itself collapses the two expenses into one day; the
+      // assertions then expect both, which is correct for that date.
+      final todayIsFirst = now.day == 1;
+
+      await pump(
+        tester,
+        items: [
+          _expense(250, ExpenseCategory.food, date: now),
+          _expense(400, ExpenseCategory.food, date: first),
+        ],
+      );
+
+      // The header's own total for the period on screen, parsed back to a
+      // number — the figure the user reads, not the model's.
+      double total() {
+        final line = tester.widget<Text>(
+          find.byKey(const ValueKey('budget-total-line')),
+        );
+        final match = RegExp(r'([\d,]+(?:\.\d+)?)').firstMatch(line.data!);
+        return double.parse(match!.group(1)!.replaceAll(',', ''));
+      }
+
+      String rangeLabel() => tester
+          .widget<Text>(find.byKey(const ValueKey('budget-range-label')))
+          .data!;
+
+      Future<void> pick(String label) async {
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const ValueKey('budget-period-control')),
+            matching: find.text(label),
+          ),
+        );
+        await settleUi(tester);
+      }
+
+      // DAY. Before the anchor fix this measured the 1st: the 400, not the 250.
+      await pick('Day');
+      expect(rangeLabel(), 'Today');
+      expect(total(), todayIsFirst ? 650.0 : 250.0);
+
+      // WEEK: the current week — the 1st only when it falls in this week.
+      await pick('Week');
+      final weekEnd = monday.add(const Duration(days: 6));
+      expect(
+        rangeLabel(),
+        '${DateFormat.MMMd().format(monday)} – ${DateFormat.MMMd().format(weekEnd)}',
+      );
+      expect(total(), todayIsFirst || firstInWeek ? 650.0 : 250.0);
+
+      // MONTH: the browsed month holds both records.
+      await pick('Month');
+      expect(rangeLabel(), DateFormat.yMMMM().format(now));
+      expect(total(), 650.0);
+
+      // YEAR: the calendar year holds both.
+      await pick('Year');
+      expect(rangeLabel(), DateFormat.y().format(now));
+      expect(total(), 650.0);
     });
 
     testWidgets('switching period re-reads the SAME category through it', (
@@ -1030,8 +1535,17 @@ void main() {
     ) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
       final now = DateTime.now();
+      final budgets = (await tester.runAsync(() async {
+        final b = BudgetProvider();
+        // A limit PER PERIOD: the same subject has a different number to read
+        // through each lens, and an unset week lens has no percentage at all.
+        await b.setLimit(label: 'food', amount: 1000);
+        await b.setLimit(label: 'food', amount: 200, period: BudgetPeriod.week);
+        return b;
+      }))!;
       await pump(
         tester,
+        budgetProvider: budgets,
         items: [
           _expense(400, ExpenseCategory.food, date: now),
           _expense(
@@ -1044,24 +1558,53 @@ void main() {
 
       // Same subject, different lens: the row key changes with the period, and
       // the category does not.
-      await selectCategory(tester, 'Food');
-      expect(find.byKey(ValueKey('budget-percent-cat:food:month')), findsOne);
-      await tester.tap(find.text('Week'));
-      await settleUi(tester);
-      expect(find.byKey(ValueKey('budget-percent-cat:food:week')), findsOne);
-      expect(
-        find.byKey(ValueKey('budget-percent-cat:food:month')),
-        findsNothing,
+      await revealCategory(tester, 'Food');
+      expect(find.byKey(ValueKey('budget-tune-cat:food:month')), findsOne);
+      await revealPeriodControl(tester);
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('budget-period-control')),
+          matching: find.text('Week'),
+        ),
       );
+      await settleUi(tester);
+      await revealCategory(tester, 'Food');
+      expect(find.byKey(ValueKey('budget-tune-cat:food:week')), findsOne);
+      expect(find.byKey(ValueKey('budget-tune-cat:food:month')), findsNothing);
+    });
+
+    testWidgets('the four period tabs are in Day, Week, Month, Year order', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phoneSmall);
+      await pump(tester);
+
+      final xs = <String, double>{};
+      for (final label in ['Day', 'Week', 'Month', 'Year']) {
+        xs[label] = tester
+            .getCenter(
+              find.descendant(
+                of: find.byKey(const ValueKey('budget-period-control')),
+                matching: find.text(label),
+              ),
+            )
+            .dx;
+      }
+      expect(xs['Day']!, lessThan(xs['Week']!));
+      expect(xs['Week']!, lessThan(xs['Month']!));
+      expect(xs['Month']!, lessThan(xs['Year']!));
     });
 
     testWidgets('trips are secondary but reachable', (tester) async {
-      usePhoneLayout(tester, TestViewports.phonePortrait);
+      // A tall canvas: every category row is on the page now, so the trip
+      // section sits below a long list. This test is about its ORDER, not
+      // about fitting on the fold.
+      usePhoneLayout(tester, const Size(412, 2400));
       await pump(tester);
 
       // Below the fold: the primary reading comes first.
       final subject = tester.getTopLeft(
-        find.byKey(ValueKey('budget-percent-cat:$allKey:month')),
+        find.byKey(const ValueKey('budget-total-line')),
       );
       final toggle = tester.getTopLeft(
         find.byKey(const ValueKey('budget-trips-toggle')),
@@ -1073,6 +1616,80 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('budget-trips-toggle')));
       await settleUi(tester);
       expect(find.textContaining('Trip budgets'), findsOne);
+    });
+
+    testWidgets('trip budgets are a flat section carrying the count', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, const Size(412, 2400));
+      final journeys = (await tester.runAsync(() async {
+        final p = JourneyProvider();
+        await p.initialize();
+        await p.addJourney(
+          Journey(
+            destination: 'Pokhara',
+            origin: 'Kathmandu',
+            startTime: DateTime.now(),
+          ),
+        );
+        await p.addJourney(
+          Journey(
+            destination: 'Chitwan',
+            origin: 'Kathmandu',
+            startTime: DateTime.now(),
+          ),
+        );
+        return p;
+      }))!;
+
+      final provider = (await tester.runAsync(() async {
+        final p = TransactionProvider();
+        await p.initialize();
+        return p;
+      }))!;
+      final settings = (await tester.runAsync(() async {
+        final s = SettingsProvider();
+        await s.load();
+        return s;
+      }))!;
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<TransactionProvider>.value(value: provider),
+            ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+            ChangeNotifierProvider(create: (_) => BudgetProvider()),
+            ChangeNotifierProvider(create: (_) => SavingsProvider()),
+            ChangeNotifierProvider<JourneyProvider>.value(value: journeys),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const Scaffold(body: BudgetsScreen()),
+          ),
+        ),
+      );
+      await settleUi(tester);
+
+      expect(find.text('Trip budgets (2)'), findsOneWidget);
+    });
+
+    testWidgets('holds at 360dp and 1.3x text', (tester) async {
+      usePhoneLayout(tester, TestViewports.phoneSmall);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+      final budgets = (await tester.runAsync(() async {
+        final b = BudgetProvider();
+        await b.setLimit(label: 'food', amount: 1000);
+        return b;
+      }))!;
+      await pump(
+        tester,
+        budgetProvider: budgets,
+        items: [_expense(250, ExpenseCategory.food, date: DateTime.now())],
+      );
+
+      expect(tester.takeException(), isNull);
     });
 
     for (final viewport in [

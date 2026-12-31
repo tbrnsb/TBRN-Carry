@@ -1,0 +1,117 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TBRN Carry · Festival picks</title>
+<style>
+/* LICENSE */
+@font-face{font-family:Book;src:url(data:font/ttf;base64,FONTDATA);font-weight:100 900}
+*{box-sizing:border-box}
+:root{--page:#f9f8f2;--ink:#102f31;--muted:#506360;--line:#c6d2cc;--link:#006b61;--back:#f0f0e9;--tint:#d3f2dd;--on:#fff;--selection:#f8d766;color-scheme:light}
+:root.dark{--page:#0d1c1d;--ink:#e9f4ef;--muted:#afc7c1;--line:#354c4d;--link:#8be3d0;--back:#1a3032;--tint:#194d43;--on:#092527;color-scheme:dark}
+body{margin:0 auto;max-width:1060px;padding:0 clamp(15px,4vw,46px) 32px;font:16px/1.4 Book,system-ui,sans-serif;color:var(--ink);background:var(--page)}
+button,select,textarea{font:inherit;color:inherit;cursor:pointer;border:0;background:none;border-radius:12px;min-height:46px;min-width:46px;font-weight:640;padding:0 14px;touch-action:manipulation}
+button:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--link);outline-offset:3px}
+button:hover,select:hover{background:var(--back)}
+button:disabled{opacity:.35;cursor:default}
+h1,h2,p{margin:0}h1{font-weight:790;font-size:clamp(29px,4.4vw,52px);line-height:1.03;letter-spacing:-.04em;text-wrap:balance}h2{font-size:24px;letter-spacing:-.03em}
+header,nav,.bar,.tools,.info,.go{display:flex;align-items:center;gap:8px}header{padding:14px 0;border-bottom:1px solid var(--line)}
+header b{font-size:20px;letter-spacing:-.035em;margin-right:auto;display:flex;gap:10px;align-items:center}
+svg{width:22px;height:22px;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+header svg{width:24px;height:24px}.theme{padding:0}.picks,.soft{background:var(--tint);color:var(--link)}
+nav{margin:22px 0 24px;gap:12px}select{min-width:0;max-width:52%;background:var(--back);text-overflow:ellipsis;padding:0 10px}
+nav span{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--muted)}.navBtn{padding:0;border:1px solid var(--line)}
+.info{justify-content:space-between;align-items:flex-end;gap:14px;margin-bottom:20px}.info p{color:var(--muted);font-size:15px;margin-top:7px}
+.tools{gap:4px}.tools button{color:var(--link);white-space:nowrap}.tools svg{margin-right:4px;width:18px}
+.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(18px,3vw,38px)}
+figure{margin:0;min-width:0}.frame{position:relative;display:block;width:100%;padding:0;background:none!important;line-height:0;border-radius:5.55%/6.45%}
+.frame img{width:100%;height:auto;display:block}
+.frame canvas{display:block;position:absolute;left:0;width:100%;height:auto;aspect-ratio:3.6;pointer-events:none}
+.frame canvas[hidden]{display:none}
+figcaption{display:flex;align-items:center;gap:12px;margin-top:14px}
+figcaption strong{font-size:clamp(16px,2.1vw,22px);font-weight:680;line-height:1.16;letter-spacing:-.025em;flex:1}
+.pick{white-space:nowrap;color:var(--link);border:1px solid var(--link);font-size:15px}
+.pick[aria-pressed=true],.primary,.primary:hover{background:var(--link);color:var(--on)}
+.chosen .frame{outline:3px solid var(--link);outline-offset:4px}
+footer{padding:18px 0 0;margin-top:26px;border-top:1px solid var(--line);display:flex;align-items:center;gap:12px;justify-content:space-between}
+footer p,dialog p{color:var(--muted);font-size:14px;max-width:56ch}
+.go{min-width:max-content;justify-content:center}progress{accent-color:var(--link);height:6px;width:100%;display:block;margin:12px 0}
+dialog{background:var(--page);color:var(--ink);width:min(calc(100vw - 22px),670px);border:1px solid var(--line);border-radius:20px;padding:16px 22px 24px;max-height:90dvh}
+dialog::backdrop{background:#04181899}.bar{justify-content:space-between;margin-bottom:10px}
+#grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px;margin-top:14px}
+.jump{padding:9px 4px;min-height:48px;text-align:left;border-radius:6px;font-size:15px;display:flex;align-items:center;gap:6px;border-bottom:1px solid var(--line)}
+.jump span{margin-left:auto;color:var(--link)}.jump[aria-current=true]{color:var(--link);background:var(--tint)}
+#grid h3{grid-column:1/-1;margin:16px 0 0;font-size:19px}textarea{display:block;width:100%;padding:10px;margin-top:14px;cursor:text;border:1px solid var(--line);font-size:15px;background:var(--back)}
+@media(max-width:690px){header b{font-size:18px}nav{gap:7px;margin:16px 0}nav span{font-size:14px;white-space:nowrap}nav .soft{white-space:nowrap}nav select{width:38%;font-size:14px}nav .soft{padding:0 8px;font-size:14px}
+.info .tools button{padding:0 5px}.tools svg{margin:0}.info{margin-bottom:15px;align-items:center}.info p{font-size:13px}
+.duo{grid-template-columns:100%;gap:22px}figcaption{margin-top:9px}figcaption strong{font-size:18px}.frame{max-width:460px;margin:auto}figure{max-width:460px;width:100%;margin:auto}footer{flex-wrap:wrap;margin-top:16px}#grid{display:block}.jump{width:100%}
+body{max-width:500px}.bar{flex-wrap:wrap}
+}
+@media(max-width:385px){.picks{padding:0 8px}header b{font-size:16px}nav select{width:32%}nav{gap:4px}nav .soft{font-size:13px}nav span{font-size:13px}.tools span{display:none}.tools{flex:none}.info{gap:7px}nav select{display:none}nav{gap:8px}nav .soft{font-size:15px;padding:0 15px}nav span{margin:0 auto}header b{gap:5px}.picks{font-size:14px;white-space:nowrap}header{gap:3px} .info h1{font-size:26px;overflow-wrap:anywhere}}
+</style>
+<header><b><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" style="fill:var(--link);stroke:none"><rect x="1" y="1" width="10" height="10" rx="2"/><rect x="13" y="1" width="10" height="10" rx="2"/><rect x="1" y="13" width="10" height="10" rx="2"/><path d="M13 18h10m-5-5v10" style="stroke:var(--link);stroke-width:3"/></svg>TBRN Carry</b>
+<button class="theme" aria-label="Dark mode" title="Dark mode" id="theme"></button><button id="review" class="picks">My picks <span id="count">0</span></button></header>
+<nav aria-label="Occasions"><select id="menu" aria-label="Jump to a holiday"></select><button class="soft" id="all">All 40</button><span id="page"></span><button title="Previous occasion" aria-label="Previous occasion" class="navBtn" id="prev"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button><button title="Next occasion" aria-label="Next occasion" class="navBtn" id="next"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button></nav>
+<main><div class="info"><div aria-live="polite"><h1 id="name"></h1><p id="subtitle"></p></div><div class="tools"><button id="play" aria-label="Replay both animations"><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/></svg><span>Replay</span></button></div></div>
+<div class="duo"></div>
+<footer><p id="help">Tap a scene to replay it. Pick A or B, then open My picks to save your list. The balances are examples.</p><button class="primary go" id="forward">Next occasion <svg viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></footer></main>
+<dialog id="picker"><div class="bar"><h2 id="heading">Your picks</h2><button id="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div><div id="summary"></div><div id="grid"></div></dialog>
+<script>
+const festival=DATA;
+const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)],groups={0:'Nepal',16:'Religious and cultural',24:'New Year celebrations',28:'Seasonal festivals',36:'International observances',39:'Personal'};
+const N=festival.length,key='companion.festivals.v3';let idx=0,night=false,picks={},storage=true;
+picks=Object.fromEntries(festival.filter(e=>e.id!=='birthday').map(e=>[e.id,e.choice]));
+try{const saved=localStorage.getItem(key);if(saved)picks=JSON.parse(saved)}catch(e){storage=false}
+let group;festival.forEach((e,i)=>{if(groups[i]){group=document.createElement('optgroup');group.label=groups[i];$('#menu').append(group)}group.append(new Option(e.name,i))});
+function choose(code){const id=festival[idx].id;if(picks[id]===code)delete picks[id];else picks[id]=code;try{localStorage.setItem(key,JSON.stringify(picks))}catch(e){storage=false}mark()}
+function mark(){const n=Object.keys(picks).length;$('#count').textContent=n+'/'+N;for(let btn of all('.pick')){let chosen=picks[festival[idx].id]===btn.dataset.code;btn.setAttribute('aria-pressed',chosen);btn.textContent=(chosen?'Picked ':'Pick ')+btn.dataset.code;btn.closest('figure').classList.toggle('chosen',chosen)}
+$('#forward').firstChild.nodeValue=(idx===N-1?'Review picks':'Next occasion')+' '}
+let token=0;
+async function replay(i){
+ const f=all('figure')[i],canvas=f.querySelector('canvas'),ctx=canvas.getContext('2d'),im=new Image();
+ const cur=++token;f.dataset.token=cur;
+ const duration=festival[idx].duration;
+ im.src=festival[idx][night?'dark':'light'][i].sprite;
+ await im.decode();if(!f.isConnected||+f.dataset.token!==cur)return;
+ const count=im.naturalHeight/200*4;
+ let start=performance.now(),last=-1;function frame(ts){
+ if(!f.isConnected||+f.dataset.token!==cur)return;
+ let k=Math.max(0,Math.floor((ts-start)*count/duration));if(k>=count){canvas.hidden=true;return}
+ if(k!==last){ctx.drawImage(im,k%4*720,Math.floor(k/4)*200,720,200,0,0,720,200);last=k}
+ canvas.hidden=false;requestAnimationFrame(frame)}
+ requestAnimationFrame(frame)}
+function render(n,top=false){idx=(n+N)%N;$('#menu').value=idx;
+ const item=festival[idx],mode=night?'dark':'light';document.documentElement.classList.toggle('dark',night);
+ $('#theme').innerHTML='<svg viewBox="0 0 24 24">'+(night?'<circle cx="12" cy="12" r="4"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>':'<path d="M21 14a9.3 9.3 0 0 1-11-11 9.3 9.3 0 1 0 11 11Z"/>')+'</svg>';
+ $('#theme').setAttribute('aria-pressed',night);$('#theme').title=night?'Light mode':'Dark mode';
+ $('#page').textContent=(idx+1)+' / '+N; $('#name').textContent=item.name;
+ $('#subtitle').textContent='Overview · '+(night?'Dark':'Light')+' mode';
+ $('.duo').replaceChildren();
+ item[mode].forEach((d,i)=>{const code=i?'B':'A',f=document.createElement('figure');
+ f.innerHTML='<button class="frame"><img width="720" height="622" alt=""><canvas width="720" height="200" hidden></canvas></button><figcaption><strong></strong><button class="pick" data-code="'+code+'"></button></figcaption>';
+ f.querySelector('img').src=d.src;f.querySelector('img').alt=item.name+' · '+item.titles[i];f.querySelector('canvas').style.top=d.top+'%';
+ f.querySelector('.frame').setAttribute('aria-label','Replay '+item.titles[i]);f.querySelector('.frame').onclick=()=>replay(i);
+ f.querySelector('.pick').onclick=()=>choose(code);f.querySelector('strong').textContent=item.titles[i];$('.duo').append(f)});
+ $('#help').textContent=item.id==='christmas'?'Tap the village to preview the snow and the sleigh that crosses at midnight on December 25.':item.id==='birthday'?'Tap to replay. In Calendar, pick a date and tap the cake to show this scene each year.':'Tap a scene to replay it. Use My picks to save your list. The balances are examples.';
+ mark();if(top)scrollTo(0,0)}
+const dialog=$('#picker');
+function show(review){
+ const count=Object.keys(picks).length;$('#heading').textContent=review?'My picks · '+count+' of '+N:'All occasions';
+ const txt=festival.filter(e=>picks[e.id]).map(e=>e.name+' — '+picks[e.id]+' · '+e.titles[picks[e.id]==='A'?0:1]).join('\n');
+ const info=$('#summary');info.replaceChildren();
+ if(review){
+ info.innerHTML='<progress max="40" value="'+count+'"></progress><p>'+(storage?'Choices stay in this browser. ':'Local saving is unavailable. ')+'Export the list to share your choices. Tap any holiday below to change a pick.</p>';
+ if(txt){const ta=document.createElement('textarea');ta.rows=4;ta.value=txt;ta.readOnly=true;ta.setAttribute('aria-label','Your selection');info.append(ta);
+ const bar=document.createElement('div');bar.className='bar';bar.style.marginTop='10px';bar.innerHTML='<button class="soft">Copy list</button><button class="primary">Save list</button>';info.append(bar);
+ bar.firstChild.onclick=async()=>{ta.select();try{await navigator.clipboard.writeText(txt);bar.firstChild.textContent='Copied'}catch{bar.firstChild.textContent=document.execCommand('copy')?'Copied':'Select and copy'}};
+ bar.lastChild.onclick=()=>{const a=document.createElement('a');a.download='TBRN Carry festival picks.txt';a.href=URL.createObjectURL(new Blob([txt],{type:'text/plain;charset=utf-8'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500)}}
+ }
+ const grid=$('#grid');grid.replaceChildren();festival.forEach((e,i)=>{if(groups[i]){const h=document.createElement('h3');h.textContent=groups[i];grid.append(h)}
+ const b=document.createElement('button');b.className='jump';b.append(e.name);b.setAttribute('aria-current',i===idx);const label=document.createElement('span');label.textContent=picks[e.id]||'–';b.append(label);b.onclick=()=>{dialog.close();render(i,true)};grid.append(b)});
+ dialog.showModal();dialog.scrollTop=0
+}
+$('#close').onclick=()=>dialog.close();$('#review').onclick=()=>show(true);$('#all').onclick=()=>show(false);
+$('#menu').onchange=e=>render(+e.target.value);$('#theme').onclick=()=>{night=!night;render(idx)};
+$('#play').onclick=()=>{replay(0);replay(1)};$('#prev').onclick=()=>render(idx-1,true);$('#next').onclick=()=>render(idx+1,true);
+$('#forward').onclick=()=>idx===N-1?show(true):render(idx+1,true);
+addEventListener('keydown',e=>{if(dialog.open||e.target.tagName==='SELECT'||e.altKey||e.metaKey||e.ctrlKey)return;
+ if(e.key==='ArrowRight')render(idx+1,true);if(e.key==='ArrowLeft')render(idx-1,true);if(/^[ab]$/i.test(e.key))choose(e.key.toUpperCase())});
+const openFromLink=()=>render(Math.max(0,festival.findIndex(e=>e.id===location.hash.slice(1))),true);
+addEventListener('hashchange',openFromLink);openFromLink()
+</script></html>

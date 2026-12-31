@@ -45,6 +45,7 @@ bool isMyLedgerEntry(
   Transaction transaction, {
   required String? Function(String journeyId) localParticipantIdFor,
 }) {
+  if (transaction is Expense && transaction.detachedTripOnly) return false;
   final journeyId = transaction.journeyId;
   if (journeyId == null) return true;
 

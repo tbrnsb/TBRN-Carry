@@ -87,6 +87,20 @@ class TripImportResult {
 class TripImporter {
   const TripImporter();
 
+  /// The expenses that would be added against storage as it exists now.
+  List<Expense> expensesToAdd(TripSnapshot snapshot, Journey? existing) {
+    final storage = StorageService();
+    final seen = <String>{};
+    final target = existing ?? snapshot.journey;
+    return [
+      for (final expense in snapshot.expenses)
+        if (seen.add(expense.id) &&
+            !target.isRemoved(expense.id) &&
+            !storage.containsTransaction(expense.id))
+          expense,
+    ];
+  }
+
   /// Applies [snapshot] to storage.
   ///
   /// [existing] is the trip already on this phone, or null when this is a new
@@ -95,6 +109,7 @@ class TripImporter {
   Future<TripImportResult> apply({
     required TripSnapshot snapshot,
     required Journey? existing,
+    Currency fallbackCurrency = Currency.rs,
   }) async {
     final storage = StorageService();
     final incoming = snapshot.journey;
@@ -102,28 +117,29 @@ class TripImporter {
     // The trip itself is created once and then left alone. An import never
     // renames a trip or moves its dates: the user's own copy of the trip is
     // theirs, and the file's copy is a record of what someone else had.
-    final targetJourney = existing ?? incoming;
+    final previous = await storage.getJourney((existing ?? incoming).id);
+    final targetJourney = previous ?? incoming;
 
-    final participants = existing == null
+    final participants = previous == null
         ? incoming.participants
         : _mergeParticipants(
-            existing.participants,
+            previous.participants,
             incoming.participants,
-            existing,
+            previous,
           );
 
-    final participantsAdded = existing == null
+    final participantsAdded = previous == null
         ? participants.length
         : participants
-              .where((p) => !existing.participants.any((k) => k.id == p.id))
+              .where((p) => !previous.participants.any((k) => k.id == p.id))
               .length;
 
     // Settled transfers are unioned. Keys, not rows: the settlement is recomputed
     // from the expenses every time it is shown, so a tick is only recognisable
     // across devices if both compute the same key for the same transfer.
-    final existingTicks = existing?.settledTransfers ?? const <String>[];
+    final previousTicks = previous?.settledTransfers ?? const <String>[];
     final ticks = <String>{
-      ...existingTicks,
+      ...previousTicks,
       ...incoming.settledTransfers,
     }.toList();
 
@@ -133,58 +149,35 @@ class TripImporter {
     final merged = targetJourney.copyWith(
       participants: participants,
       settledTransfers: ticks,
-      localParticipantId: existing?.localParticipantId,
-      clearLocalParticipant: existing?.localParticipantId == null,
-      tripCode: existing?.tripCode ?? incoming.tripCode,
+      localParticipantId: previous?.localParticipantId,
+      clearLocalParticipant: previous?.localParticipantId == null,
+      tripCode: previous?.tripCode ?? incoming.tripCode,
     );
 
-    if (existing == null) {
+    if (previous == null) {
       await storage.addJourney(merged);
     } else {
       await storage.updateJourney(merged);
     }
 
-    // One read of the box, not one per expense: this loop runs over a file the
-    // user did not write and cannot bound, and re-reading every transaction per
-    // row would make a big import quadratic on their own storage.
-    final storedIds = {
-      for (final transaction in await storage.getAllTransactions())
-        transaction.id,
-    };
-
     var expensesAdded = 0;
-    var skipped = 0;
-    for (final expense in snapshot.expenses) {
-      if (!storedIds.add(expense.id)) {
-        skipped++;
-        continue;
-      }
-      // The deletion wins. A file is a snapshot of what someone else had, and
-      // this phone is the one where somebody deliberately removed a row; an
-      // older snapshot must not resurrect it, or the user watches it reappear
-      // every time a friend re-shares with nothing they can do about it.
-      if (merged.isRemoved(expense.id)) {
-        skipped++;
-        continue;
-      }
-      // Re-pointed at the local trip id, so a row from the file can never point
-      // at a trip this phone does not have — which would put it in no summary
-      // and out of the settlement entirely.
-      await storage.addTransaction(
+    for (final expense in expensesToAdd(snapshot, merged)) {
+      final written = await storage.addTransactionIfAbsent(
         expense.copyWith(
           journeyId: merged.id,
+          currency: expense.currencyOr(fallbackCurrency),
           paidByParticipantId: _payerId(expense),
         ),
       );
-      expensesAdded++;
+      if (written) expensesAdded++;
     }
 
     return TripImportResult(
       journeyId: merged.id,
       participantsAdded: participantsAdded,
       expensesAdded: expensesAdded,
-      ticksAdded: ticks.length - existingTicks.length,
-      skippedAsExisting: skipped,
+      ticksAdded: ticks.length - previousTicks.length,
+      skippedAsExisting: snapshot.expenses.length - expensesAdded,
     );
   }
 

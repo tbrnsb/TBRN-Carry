@@ -26,6 +26,13 @@ Future<void> settleUi(WidgetTester tester) async {
   }
 }
 
+/// A loaded settings provider, for sheets that read the user's currency.
+Future<SettingsProvider> settingsProvider(WidgetTester tester) async {
+  final settings = SettingsProvider();
+  await tester.runAsync(() => settings.load());
+  return settings;
+}
+
 void main() {
   setUpAll(() async {
     await initTestStorage();
@@ -55,9 +62,10 @@ void main() {
         origin: 'Kathmandu',
         startTime: DateTime(2024, 3, 20),
       );
-      provider.journeys
-        ..clear()
-        ..addAll([started, alsoStarted, elsewhere]);
+      // `journeys` is a filtered copy, so seed through the provider itself.
+      await provider.addJourney(started);
+      await provider.addJourney(alsoStarted);
+      await provider.addJourney(elsewhere);
 
       final the12th = DateTime(2024, 3, 12);
       expect(
@@ -80,7 +88,15 @@ void main() {
       );
 
       expect(provider.hasActivityOn(the12th), isTrue);
-      expect(provider.hasActivityOn(DateTime(2024, 3, 13)), isFalse);
+      // Day 2 of a trip that started on the 12th is still the trip. The
+      // range-aware list is what makes the middle of a multi-day journey
+      // visible; an open-ended running trip extends through today.
+      expect(provider.hasActivityOn(DateTime(2024, 3, 13)), isTrue);
+      expect(provider.hasActivityOn(DateTime(2024, 3, 11)), isFalse);
+      expect(
+        provider.journeysOn(DateTime(2024, 3, 13)).map((j) => j.destination),
+        containsAll(['Pokhara', 'Chitwan']),
+      );
     });
 
     test('an open trip is not counted as ending on any day', () async {
@@ -90,9 +106,7 @@ void main() {
         origin: 'Kathmandu',
         startTime: DateTime(2024, 3, 12),
       );
-      provider.journeys
-        ..clear()
-        ..add(open);
+      await provider.addJourney(open);
 
       // An endTime of null means "has not finished", not "finished on the day
       // it started".
@@ -107,17 +121,20 @@ void main() {
 
       final day = DateTime(2024, 3, 12);
       final journeys = JourneyProvider();
-      journeys.journeys.add(
-        Journey(destination: 'Pokhara', origin: 'Kathmandu', startTime: day),
-      );
-      journeys.journeys.add(
-        Journey(
-          destination: 'Dhulikhel',
-          origin: 'Kathmandu',
-          startTime: DateTime(2024, 3, 20),
-          endTime: day,
-        ),
-      );
+      await tester.runAsync(() async {
+        await journeys.addJourney(
+          Journey(destination: 'Pokhara', origin: 'Kathmandu', startTime: day),
+        );
+        await journeys.addJourney(
+          Journey(
+            destination: 'Dhulikhel',
+            origin: 'Kathmandu',
+            startTime: DateTime(2024, 3, 10),
+            endTime: day,
+            completed: true,
+          ),
+        );
+      });
 
       // Every Hive write runs in real async. A write begun inside the
       // fake-async zone of a testWidgets body never completes and leaves the
@@ -165,6 +182,84 @@ void main() {
       expect(find.text('Dhulikhel'), findsOneWidget);
       expect(find.text('Transactions (1)'), findsOneWidget);
       expect(find.text('Groceries'), findsOneWidget);
+    });
+
+    testWidgets('the middle day of a trip says On the way, not nothing', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+
+      final journeys = JourneyProvider();
+      await tester.runAsync(() async {
+        await journeys.addJourney(
+          Journey(
+            destination: 'Pokhara',
+            origin: 'Kathmandu',
+            startTime: DateTime(2024, 3, 10, 6),
+            endTime: DateTime(2024, 3, 14, 18),
+            completed: true,
+          ),
+        );
+      });
+      final transactions = TransactionProvider();
+      final settings = SettingsProvider();
+      await tester.runAsync(() => settings.load());
+
+      Future<void> pumpDay(DateTime day) async {
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<JourneyProvider>.value(value: journeys),
+              ChangeNotifierProvider<TransactionProvider>.value(
+                value: transactions,
+              ),
+              ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: Scaffold(body: DayActivitySheet(day: day)),
+            ),
+          ),
+        );
+        await settleUi(tester);
+      }
+
+      // Day 2 of 5: the trip is there, and its word is "On the way".
+      await pumpDay(DateTime(2024, 3, 12));
+      expect(find.text('Pokhara'), findsOneWidget);
+      expect(find.text('On the way'), findsOneWidget);
+      expect(find.text('Started'), findsNothing);
+      expect(find.text('Ended'), findsNothing);
+
+      // The last day is the only one that says Ended.
+      await pumpDay(DateTime(2024, 3, 14));
+      expect(find.text('Ended'), findsOneWidget);
+      expect(find.text('On the way'), findsNothing);
+
+      // And the first day is still Started.
+      await pumpDay(DateTime(2024, 3, 10));
+      expect(find.text('Started'), findsOneWidget);
+
+      // A trip that has not begun says Upcoming on every day of its planned
+      // range, including the planned last day: calling that day Ended would
+      // claim a trip the user has not taken.
+      final upcomingStart = DateTime.now().add(const Duration(days: 10));
+      await tester.runAsync(
+        () => journeys.addJourney(
+          Journey(
+            destination: 'Mustang',
+            origin: 'Pokhara',
+            startTime: upcomingStart,
+            plannedEndTime: upcomingStart.add(const Duration(days: 4)),
+          ),
+        ),
+      );
+      final secondDay = upcomingStart.add(const Duration(days: 1));
+      await pumpDay(DateTime(secondDay.year, secondDay.month, secondDay.day));
+      expect(find.text('Mustang'), findsOneWidget);
+      expect(find.text('Upcoming'), findsOneWidget);
+      expect(find.text('On the way'), findsNothing);
+      expect(find.text('Ended'), findsNothing);
     });
 
     testWidgets('an empty day says so rather than showing nothing', (
@@ -239,28 +334,39 @@ void main() {
   });
 
   group('the summary stats open for detail', () {
-    testWidgets('Trips lists every trip', (tester) async {
+    testWidgets('Trips lists every completed trip', (tester) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
 
       final journeys = JourneyProvider();
-      journeys.journeys.addAll([
-        Journey(
-          destination: 'Pokhara',
-          origin: 'Kathmandu',
-          startTime: DateTime(2024, 3, 1),
-        ),
-        Journey(
-          destination: 'Chitwan',
-          origin: 'Kathmandu',
-          startTime: DateTime(2024, 2, 1),
-          endTime: DateTime(2024, 2, 4),
-          completed: true,
-        ),
-      ]);
+      await tester.runAsync(() async {
+        await journeys.addJourney(
+          Journey(
+            destination: 'Pokhara',
+            origin: 'Kathmandu',
+            startTime: DateTime(2024, 3, 1),
+          ),
+        );
+        await journeys.addJourney(
+          Journey(
+            destination: 'Chitwan',
+            origin: 'Kathmandu',
+            startTime: DateTime(2024, 2, 1),
+            endTime: DateTime(2024, 2, 4),
+            completed: true,
+          ),
+        );
+      });
 
       await tester.pumpWidget(
-        ChangeNotifierProvider<JourneyProvider>.value(
-          value: journeys,
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<JourneyProvider>.value(value: journeys),
+            // The spent column reads the user's currency, like every money
+            // figure in the app.
+            ChangeNotifierProvider<SettingsProvider>.value(
+              value: await settingsProvider(tester),
+            ),
+          ],
           child: MaterialApp(
             theme: AppTheme.light(),
             home: const Scaffold(
@@ -272,33 +378,47 @@ void main() {
       await settleUi(tester);
 
       expect(find.text('All trips'), findsOneWidget);
-      expect(find.text('2 recorded, newest first'), findsOneWidget);
-      expect(find.text('Pokhara'), findsOneWidget);
-      expect(find.text('Chitwan'), findsOneWidget);
+      expect(find.textContaining('recorded, newest first'), findsNothing);
+      expect(find.text('Kathmandu to Chitwan'), findsOneWidget);
+      expect(
+        find.text('Kathmandu to Pokhara'),
+        findsNothing,
+        reason:
+            'All trips lists completed journeys only; this one has not ended',
+      );
     });
 
     testWidgets('Completed lists only finished trips', (tester) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
 
       final journeys = JourneyProvider();
-      journeys.journeys.addAll([
-        Journey(
-          destination: 'Pokhara',
-          origin: 'Kathmandu',
-          startTime: DateTime(2024, 3, 1),
-        ),
-        Journey(
-          destination: 'Chitwan',
-          origin: 'Kathmandu',
-          startTime: DateTime(2024, 2, 1),
-          endTime: DateTime(2024, 2, 4),
-          completed: true,
-        ),
-      ]);
+      await tester.runAsync(() async {
+        await journeys.addJourney(
+          Journey(
+            destination: 'Pokhara',
+            origin: 'Kathmandu',
+            startTime: DateTime(2024, 3, 1),
+          ),
+        );
+        await journeys.addJourney(
+          Journey(
+            destination: 'Chitwan',
+            origin: 'Kathmandu',
+            startTime: DateTime(2024, 2, 1),
+            endTime: DateTime(2024, 2, 4),
+            completed: true,
+          ),
+        );
+      });
 
       await tester.pumpWidget(
-        ChangeNotifierProvider<JourneyProvider>.value(
-          value: journeys,
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<JourneyProvider>.value(value: journeys),
+            ChangeNotifierProvider<SettingsProvider>.value(
+              value: await settingsProvider(tester),
+            ),
+          ],
           child: MaterialApp(
             theme: AppTheme.light(),
             home: const Scaffold(
@@ -310,9 +430,9 @@ void main() {
       await settleUi(tester);
 
       expect(find.text('1 of 2 finished'), findsOneWidget);
-      expect(find.text('Chitwan'), findsOneWidget);
+      expect(find.text('Kathmandu to Chitwan'), findsOneWidget);
       expect(
-        find.text('Pokhara'),
+        find.text('Kathmandu to Pokhara'),
         findsNothing,
         reason: 'an unfinished trip is not completed',
       );
@@ -322,20 +442,24 @@ void main() {
       usePhoneLayout(tester, TestViewports.phonePortrait);
 
       final journeys = JourneyProvider();
-      journeys.journeys.addAll([
-        Journey(
-          destination: 'Pokhara',
-          origin: 'Kathmandu',
-          startTime: DateTime(2024, 3, 1),
-        ),
-        Journey(
-          destination: 'Chitwan',
-          origin: 'Kathmandu',
-          startTime: DateTime(2024, 2, 1, 8),
-          endTime: DateTime(2024, 2, 1, 20),
-          completed: true,
-        ),
-      ]);
+      await tester.runAsync(() async {
+        await journeys.addJourney(
+          Journey(
+            destination: 'Pokhara',
+            origin: 'Kathmandu',
+            startTime: DateTime(2024, 3, 1),
+          ),
+        );
+        await journeys.addJourney(
+          Journey(
+            destination: 'Chitwan',
+            origin: 'Kathmandu',
+            startTime: DateTime(2024, 2, 1, 8),
+            endTime: DateTime(2024, 2, 1, 20),
+            completed: true,
+          ),
+        );
+      });
 
       await tester.pumpWidget(
         ChangeNotifierProvider<JourneyProvider>.value(
@@ -361,12 +485,14 @@ void main() {
       usePhoneLayout(tester, TestViewports.phonePortrait);
 
       final journeys = JourneyProvider();
-      journeys.journeys.add(
-        Journey(
-          destination: 'Pokhara',
-          origin: 'Kathmandu',
-          startTime: DateTime(2024, 3, 1),
-          items: ['Boots', 'Jacket', 'Map', 'Torch', 'Rope'],
+      await tester.runAsync(
+        () => journeys.addJourney(
+          Journey(
+            destination: 'Pokhara',
+            origin: 'Kathmandu',
+            startTime: DateTime(2024, 3, 1),
+            items: ['Boots', 'Jacket', 'Map', 'Torch', 'Rope'],
+          ),
         ),
       );
 
@@ -396,11 +522,13 @@ void main() {
       usePhoneLayout(tester, TestViewports.phonePortrait);
 
       final journeys = JourneyProvider();
-      journeys.journeys.add(
-        Journey(
-          destination: 'Pokhara',
-          origin: 'Kathmandu',
-          startTime: DateTime(2024, 3, 1),
+      await tester.runAsync(
+        () => journeys.addJourney(
+          Journey(
+            destination: 'Pokhara',
+            origin: 'Kathmandu',
+            startTime: DateTime(2024, 3, 1),
+          ),
         ),
       );
 

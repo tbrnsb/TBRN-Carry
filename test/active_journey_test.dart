@@ -3,15 +3,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/checklist_provider.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
 import 'package:daily_companion/providers/location_provider.dart';
+import 'package:daily_companion/providers/settings_provider.dart';
+import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/screens/journeys/journeys_screen.dart';
+import 'package:daily_companion/screens/overview_screen.dart';
 import 'package:daily_companion/services/storage_service.dart';
-import 'package:daily_companion/theme/app_accents.dart';
-import 'package:daily_companion/theme/app_chart_colors.dart';
 import 'package:daily_companion/theme/app_palettes.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/widgets/widgets.dart';
 
 import 'test_viewports.dart';
 import 'visual_smoke_test.dart' show initTestStorage;
@@ -30,24 +33,34 @@ double _contrast(Color a, Color b) {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-Widget _app(JourneyProvider journeys, ThemeData theme) =>
-    _appWith(journeys, ChecklistProvider(), theme);
+Widget _app(
+  JourneyProvider journeys,
+  ThemeData theme, {
+  TransactionProvider? transactions,
+}) =>
+    _appWith(journeys, ChecklistProvider(), theme, transactions: transactions);
 
 /// Same screen, with the checklist provider the test wants to control.
 ///
 /// The default above hands the tree a fresh, uninitialised provider, which is
 /// right for a test that never opens the Pack tab and wrong for the one that
 /// has to put a real checklist behind a trip.
+///
+/// [transactions] is optional: most tests here are about the card's shape, and
+/// a harness with no ledger is the same state a user with no expenses has.
 Widget _appWith(
   JourneyProvider journeys,
   ChecklistProvider checklists,
-  ThemeData theme,
-) {
+  ThemeData theme, {
+  TransactionProvider? transactions,
+}) {
   return MultiProvider(
     providers: [
       ChangeNotifierProvider<JourneyProvider>.value(value: journeys),
       ChangeNotifierProvider(create: (_) => LocationProvider()),
       ChangeNotifierProvider<ChecklistProvider>.value(value: checklists),
+      if (transactions != null)
+        ChangeNotifierProvider<TransactionProvider>.value(value: transactions),
     ],
     child: MaterialApp(
       debugShowCheckedModeBanner: false,
@@ -55,6 +68,66 @@ Widget _appWith(
       home: const JourneysScreen(),
     ),
   );
+}
+
+/// The same trip on Overview, where the card is the shared component too.
+Widget _overviewApp(
+  JourneyProvider journeys,
+  ChecklistProvider checklists,
+  ThemeData theme, {
+  required TransactionProvider transactions,
+  required SettingsProvider settings,
+}) {
+  return MultiProvider(
+    providers: [
+      ChangeNotifierProvider<JourneyProvider>.value(value: journeys),
+      ChangeNotifierProvider<ChecklistProvider>.value(value: checklists),
+      ChangeNotifierProvider<TransactionProvider>.value(value: transactions),
+      ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+    ],
+    child: MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: theme,
+      home: OverviewScreen(onOpenTab: (_) {}, onAddTransaction: () {}),
+    ),
+  );
+}
+
+/// A running trip with a nine-item pack, four of them ticked.
+Future<({JourneyProvider journeys, ChecklistProvider checklists})>
+_seedPackedJourney(WidgetTester tester) async {
+  final journeys = JourneyProvider();
+  final checklists = ChecklistProvider();
+  addTearDown(journeys.dispose);
+  addTearDown(checklists.dispose);
+  await tester.runAsync(() async {
+    await StorageService().clear();
+    await journeys.initialize();
+    await checklists.initialize();
+    await journeys.startJourney(
+      origin: 'Kathmandu',
+      destination: 'Pokhara',
+      items: const [
+        'Boots',
+        'Jacket',
+        'Map',
+        'Water',
+        'Hat',
+        'Socks',
+        'Tent',
+        'Rope',
+        'Lamp',
+      ],
+      checklists: checklists,
+    );
+    final list = checklists
+        .getChecklistsForJourney(journeys.journeys.single.id)
+        .single;
+    for (final item in list.items.take(4)) {
+      await checklists.toggleItem(item.id);
+    }
+  });
+  return (journeys: journeys, checklists: checklists);
 }
 
 /// A journey with a long name, items and reminders, at one palette.
@@ -79,6 +152,13 @@ Color _textColour(WidgetTester tester, String text) {
   return widget.style?.color ?? const Color(0xFFFFFFFF);
 }
 
+AppCard _activeCard(WidgetTester tester) => tester.widget<AppCard>(
+  find.descendant(
+    of: find.byKey(const ValueKey('active-journey-hero')),
+    matching: find.byType(AppCard),
+  ),
+);
+
 void main() {
   setUpAll(() async {
     await initTestStorage();
@@ -88,14 +168,57 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  group('the active journey card has a hierarchy', () {
-    // THE DEVICE COMPLAINT: "bad in all themes". Every element on the card was
-    // the same ink at competing sizes, so nothing read as more important than
-    // anything else and the loudest content was two paragraphs of generic
-    // advice. A hierarchy is measurable -- the label, the title and the advice
-    // must be three different colours -- and that is what this asserts.
+  group('the running trip is the screen\u2019s one card', () {
+    testWidgets('a multi-day trip states Day N of M; same-day stays quiet', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final journeys = JourneyProvider();
+      addTearDown(journeys.dispose);
+      final now = DateTime.now();
+      final start = DateTime(now.year, now.month, now.day - 2, 8);
+      await tester.runAsync(() async {
+        await StorageService().clear();
+        await journeys.initialize();
+        await journeys.addJourney(
+          Journey(
+            id: 'five-day',
+            origin: 'Kathmandu',
+            destination: 'Pokhara',
+            startTime: start,
+            plannedEndTime: start.add(const Duration(days: 4)),
+          ),
+        );
+      });
+
+      await tester.pumpWidget(_app(journeys, AppTheme.light()));
+      await settleUi(tester);
+
+      expect(find.text('Day 3 of 5'), findsOneWidget);
+      expect(find.byKey(const ValueKey('active-journey-day')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a same-day running trip shows no Day N', (tester) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final journeys = await _withActiveJourney(tester);
+
+      await tester.pumpWidget(_app(journeys, AppTheme.light()));
+      await settleUi(tester);
+
+      expect(
+        find.byKey(const ValueKey('active-journey-day')),
+        findsNothing,
+        reason: 'Day 1 of 1 says nothing the clock does not already say',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    // THE SPEC: two container families only — the active journey card and
+    // flat object rows. The card states the trip (status, elapsed, route) and
+    // offers ONE primary action, and the primary bar is its mark.
     for (final palette in AppPalette.values) {
-      testWidgets('$palette separates the label, the title and the advice', (
+      testWidgets('$palette leads with the destination on an accent surface', (
         tester,
       ) async {
         usePhoneLayout(tester, TestViewports.phonePortrait);
@@ -104,66 +227,211 @@ void main() {
         await tester.pumpWidget(_app(journeys, AppTheme.darkFor(palette)));
         await settleUi(tester);
 
-        final label = _textColour(tester, 'ACTIVE JOURNEY');
-        final title = _textColour(tester, 'Kathmandu → Pokhara');
-        final advice = _textColour(tester, 'While you are out');
-
+        final hero = find.byKey(const ValueKey('active-journey-hero'));
+        expect(hero, findsOneWidget);
         expect(
-          label,
-          isNot(title),
-          reason:
-              'on $palette the card label and the route title are the same '
-              'colour, so the label competes with the thing it labels',
+          find.descendant(of: hero, matching: find.byType(AppCard)),
+          findsOneWidget,
+          reason: 'the running trip is an object card',
+        );
+        // ONE card on the screen: the records below are flat rows.
+        expect(find.byType(AppCard), findsOneWidget);
+
+        final scheme = Theme.of(tester.element(hero)).colorScheme;
+        expect(_activeCard(tester).color, scheme.primaryContainer);
+        expect(
+          tester.getTopLeft(find.text('Pokhara')).dy,
+          lessThan(tester.getTopLeft(find.text('On the road')).dy),
+        );
+
+        // The status line, the elapsed fact and the route names.
+        expect(
+          find.descendant(of: hero, matching: find.text('On the road')),
+          findsOneWidget,
         );
         expect(
-          advice,
-          isNot(title),
-          reason:
-              'on $palette the reminder advice is as loud as the route title',
+          find.descendant(of: hero, matching: find.byType(RouteStrip)),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: hero, matching: find.text('Kathmandu')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: hero, matching: find.text('Pokhara')),
+          findsOneWidget,
+        );
+
+        // The elapsed sentence is the provider's own answer, so the card and
+        // the trip screen cannot disagree about how long the trip has run.
+        final live = journeys.getJourneyById(journeys.journeys.single.id)!;
+        expect(
+          find.descendant(of: hero, matching: find.text(live.durationText)),
+          findsOneWidget,
         );
       });
     }
+
+    testWidgets('states the trip total, not one person\u2019s share', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final journeys = await _withActiveJourney(tester);
+      final journey = journeys.journeys.single;
+
+      // Somebody else paid: before A1 this was zero on the card because the
+      // figure came from the local person's ledger.
+      final transactions = TransactionProvider();
+      addTearDown(transactions.dispose);
+      await tester.runAsync(() async {
+        await transactions.initialize();
+        await transactions.addTransaction(
+          Expense(
+            amount: 300,
+            category: ExpenseCategory.travel,
+            description: 'Boat',
+            journeyId: journey.id,
+            paidByParticipantId: 'raj',
+            date: journey.startTime.add(const Duration(minutes: 10)),
+          ),
+        );
+      });
+
+      await tester.pumpWidget(
+        _app(
+          journeys,
+          AppTheme.darkFor(AppPalette.solitude),
+          transactions: transactions,
+        ),
+      );
+      await settleUi(tester);
+
+      final amount = tester.widget<AmountText>(
+        find.byKey(const ValueKey('active-journey-spent')),
+      );
+      expect(amount.value, closeTo(300, 0.001));
+    });
   });
 
-  group('the accents the card uses are legible on the card', () {
-    // Both accents measure roughly 2.7:1 on Gruvbox's `selection` container as
-    // authored, under the 3:1 floor for a non-text mark, so they are resolved
-    // against the surface they land on rather than used raw.
+  group('pack progress is one line on the shared card', () {
+    testWidgets('Trips states Pack 4/9 when a pack is linked', (tester) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final seeded = await _seedPackedJourney(tester);
+
+      await tester.pumpWidget(
+        _appWith(
+          seeded.journeys,
+          seeded.checklists,
+          AppTheme.darkFor(AppPalette.solitude),
+        ),
+      );
+      await settleUi(tester);
+
+      expect(
+        find.byKey(const ValueKey('active-journey-pack')),
+        findsOneWidget,
+        reason: 'a trip with a linked pack has one progress line to state',
+      );
+      expect(find.text('Pack 4/9'), findsOneWidget);
+    });
+
+    testWidgets('Trips draws no pack line when the trip has no pack', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final journeys = await _withActiveJourney(tester);
+
+      await tester.pumpWidget(
+        _app(journeys, AppTheme.darkFor(AppPalette.solitude)),
+      );
+      await settleUi(tester);
+
+      expect(find.byKey(const ValueKey('active-journey-pack')), findsNothing);
+      expect(find.textContaining('Pack '), findsNothing);
+    });
+
+    testWidgets('Overview states the same Pack 4/9', (tester) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final seeded = await _seedPackedJourney(tester);
+      final transactions = TransactionProvider();
+      final settings = SettingsProvider();
+      addTearDown(transactions.dispose);
+      addTearDown(settings.dispose);
+      await tester.runAsync(() async {
+        await transactions.initialize();
+        await settings.load();
+      });
+
+      await tester.pumpWidget(
+        _overviewApp(
+          seeded.journeys,
+          seeded.checklists,
+          AppTheme.darkFor(AppPalette.solitude),
+          transactions: transactions,
+          settings: settings,
+        ),
+      );
+      await settleUi(tester);
+
+      expect(find.byKey(const ValueKey('active-journey-pack')), findsOneWidget);
+      expect(find.text('Pack 4/9'), findsOneWidget);
+    });
+
+    testWidgets('Overview draws no pack line when the trip has no pack', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final journeys = await _withActiveJourney(tester);
+      final transactions = TransactionProvider();
+      final settings = SettingsProvider();
+      addTearDown(transactions.dispose);
+      addTearDown(settings.dispose);
+      await tester.runAsync(() async {
+        await transactions.initialize();
+        await settings.load();
+      });
+
+      await tester.pumpWidget(
+        _overviewApp(
+          journeys,
+          ChecklistProvider(),
+          AppTheme.darkFor(AppPalette.solitude),
+          transactions: transactions,
+          settings: settings,
+        ),
+      );
+      await settleUi(tester);
+
+      expect(find.byKey(const ValueKey('active-journey-pack')), findsNothing);
+      expect(find.textContaining('Pack '), findsNothing);
+    });
+  });
+
+  group('active trip text and live mark contrast on the accent surface', () {
     for (final palette in AppPalette.values) {
-      testWidgets('$palette clears 3:1 where it is used', (tester) async {
+      testWidgets('$palette meets contrast for the live mark and text', (
+        tester,
+      ) async {
         usePhoneLayout(tester, TestViewports.phonePortrait);
-        final theme = AppTheme.darkFor(palette);
         final journeys = await _withActiveJourney(tester);
 
-        await tester.pumpWidget(_app(journeys, theme));
+        await tester.pumpWidget(_app(journeys, AppTheme.darkFor(palette)));
         await settleUi(tester);
 
-        final scheme = theme.colorScheme;
-        final card = scheme.primaryContainer;
-        final accents = theme.extension<AppAccents>()!;
+        final card = _activeCard(tester).color!;
+        final liveMark = tester.widget<PulsingDot>(
+          find.byKey(const ValueKey('active-journey-dot')),
+        );
+        expect(_contrast(liveMark.color!, card), greaterThanOrEqualTo(3.0));
 
-        for (final entry in {
-          'warm': accents.warm,
-          'cool': accents.cool,
-        }.entries) {
-          final drawn = AppCategoryColour.resolve(entry.value, card);
+        for (final text in ['On the road', 'Pokhara', 'Kathmandu']) {
+          final ink = _textColour(tester, text);
           expect(
-            _contrast(drawn, card),
-            greaterThanOrEqualTo(3.0),
-            reason:
-                'on $palette the ${entry.key} accent resolves to $drawn on the '
-                'card $card, which is under 3:1',
+            _contrast(ink, card),
+            greaterThanOrEqualTo(4.5),
+            reason: 'on $palette "$text" is $ink on $card',
           );
         }
-
-        // The label on the card is drawn in the resolved cool accent, and it is
-        // TEXT, so it is held to the stricter floor rather than the non-text one.
-        final label = _textColour(tester, 'ACTIVE JOURNEY');
-        expect(
-          _contrast(label, card),
-          greaterThanOrEqualTo(3.0),
-          reason: 'on $palette the card label is $label on $card',
-        );
       });
     }
   });
@@ -190,26 +458,29 @@ void main() {
         await tester.pumpWidget(_app(journeys, AppTheme.dark()));
         await settleUi(tester);
 
-        expect(
-          tester.takeException(),
-          isNull,
-          reason: 'the active journey card overflows at $viewport',
-        );
+        final hero = find.byKey(const ValueKey('active-journey-hero'));
+        for (final name in [
+          'Kathmandu and the surrounding valley',
+          'Pokhara and the Annapurna circuit',
+        ]) {
+          final text = tester.widget<Text>(
+            find.descendant(of: hero, matching: find.text(name)),
+          );
+          expect(text.maxLines, 2);
+          expect(text.overflow, TextOverflow.ellipsis);
+        }
+        expect(tester.getRect(hero).right, lessThanOrEqualTo(viewport.width));
+        expect(tester.takeException(), isNull);
       });
     }
   });
 
-  group('the "Heading home?" button is not louder than the trip', () {
-    // THE DEVICE COMPLAINT, second pass: the button was the most saturated
-    // thing on the card in every theme, and the eye went to it before the trip
-    // name -- which is the one thing the card is FOR. Filled in the warm accent
-    // it read as "press this" rather than "this is what you are on".
-    //
-    // So the fill is gone. What is left has to still read as the card's own
-    // action, which is why the outline is the accent: findable, without the slab
-    // of colour that buried the name.
+  group('the card has one action row, and its other moves live in the overflow', () {
+    // THE SPEC: ONE bottom row. Open on the left as a Secondary, the trip's
+    // other moves behind an overflow on the right. No filled Open, no centered
+    // tertiary link competing with it.
     for (final palette in AppPalette.values) {
-      testWidgets('$palette outlines the CTA instead of filling it', (
+      testWidgets('$palette keeps Open secondary with one overflow', (
         tester,
       ) async {
         usePhoneLayout(tester, TestViewports.phonePortrait);
@@ -218,74 +489,59 @@ void main() {
         await tester.pumpWidget(_app(journeys, AppTheme.darkFor(palette)));
         await settleUi(tester);
 
-        final cta = find.byKey(const ValueKey('complete-journey'));
-        expect(cta, findsOneWidget);
+        final open = find.byKey(const ValueKey('open-journey'));
+        expect(open, findsOneWidget);
+        expect(tester.widget<AppButton>(open).level, AppButtonLevel.secondary);
 
-        // Outlined, not filled. A FilledButton here is the whole bug, and the
-        // label is what makes the search unambiguous -- some filled buttons are
-        // perfectly right elsewhere on the screen.
-        expect(tester.widget(cta), isA<OutlinedButton>());
+        // Neither move is on the card at all until the menu is opened.
+        expect(find.text('Heading home'), findsNothing);
+        expect(find.text('Complete'), findsNothing);
+        expect(find.byKey(const ValueKey('complete-journey')), findsNothing);
+
+        final overflow = find.byKey(const ValueKey('journey-overflow'));
+        expect(overflow, findsOneWidget);
+        // One row: the two controls share a centre line.
         expect(
-          find.widgetWithText(FilledButton, 'Heading home?'),
+          tester.getRect(open).center.dy,
+          closeTo(tester.getRect(overflow).center.dy, 0.01),
+        );
+
+        await tester.tap(overflow);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.text('Heading home'), findsOneWidget);
+        expect(find.text('Complete'), findsOneWidget);
+        expect(find.byKey(const ValueKey('complete-journey')), findsOneWidget);
+
+        // No Primary anywhere in the card, and no Material slab competing
+        // with the outlined control.
+        final hero = find.byKey(const ValueKey('active-journey-hero'));
+        expect(
+          find.descendant(
+            of: hero,
+            matching: find.byWidgetPredicate(
+              (w) => w is AppButton && w.level == AppButtonLevel.primary,
+            ),
+          ),
           findsNothing,
         );
         expect(
-          find.widgetWithText(OutlinedButton, 'Heading home?'),
-          findsOneWidget,
-        );
-
-        final button = tester.widget<OutlinedButton>(cta);
-        final resolved = button.style;
-
-        // Nothing filled behind the label...
-        final background = resolved?.backgroundColor?.resolve({});
-        expect(
-          background == null || background.a == 0,
-          isTrue,
-          reason:
-              'the CTA has a background of $background, so it is a slab of '
-              'colour again',
-        );
-
-        // ...and what is left is a hairline, not a slab. A full-width fill was
-        // the loudest element on the card; the whole weight of this fix is that
-        // there is now a line around the label instead of colour behind it.
-        //
-        // The outline's own colour is deliberately NOT asserted to be a
-        // saturated accent. On tbrn the warm accent resolves to the palette's
-        // cream foreground, which is a low-saturation colour by definition, and
-        // "the accent" is not the same colour in every palette -- a test that
-        // assumed it was would be testing the palette rather than this card.
-        final side = resolved?.side?.resolve({});
-        expect(side, isNotNull, reason: 'an outlined button with no outline');
-        expect(side!.width, greaterThan(0), reason: 'the outline is invisible');
-        expect(
-          side.width,
-          lessThanOrEqualTo(2),
-          reason: 'a ${side.width}px outline is starting to be a slab',
-        );
-        expect(side.color.a, greaterThan(0));
-        expect(
-          find.text('Heading home?'),
-          findsOneWidget,
-          reason: 'the label itself must survive being restyled',
+          find.descendant(of: hero, matching: find.byType(FilledButton)),
+          findsNothing,
         );
       });
     }
   });
 
   group('the packing list is shown once, not twice', () {
-    // THE FAULT. The card drew `journey.items` as a row of untickable chips
-    // whenever the trip had any, with no regard for whether those items had
-    // already become a real checklist. Every trip started from the app now
+    // THE FAULT. The card used to draw `journey.items` as a row of untickable
+    // chips whenever the trip had any, with no regard for whether those items
+    // had already become a real checklist. Every trip started from the app now
     // does have one, so a trip with a linked checklist showed its items here
     // as decoration AND on the trip's own screen and in the Pack tab as
     // tickable rows: two visual forms for one list, one of which could never
     // be ticked, on two different screens.
-    //
-    // The chips are the LEGACY fallback and nothing else: rows written before
-    // items became a checklist have no ticks and no entry in the Pack tab, so
-    // dropping them here would make them unreachable from anywhere.
     testWidgets('a trip with a linked checklist draws no chips', (
       tester,
     ) async {
@@ -311,7 +567,7 @@ void main() {
       await tester.pumpWidget(_appWith(journeys, checklists, AppTheme.dark()));
       await settleUi(tester);
 
-      expect(find.text('ACTIVE JOURNEY'), findsOneWidget);
+      expect(find.text('On the road'), findsOneWidget);
       expect(
         find.text('Boots'),
         findsNothing,
@@ -328,18 +584,60 @@ void main() {
       usePhoneLayout(tester, TestViewports.phonePortrait);
 
       // No checklist provider passed to startJourney, which is the state every
-      // trip on an older device is in.
+      // trip on an older device is in. The money providers are seeded because
+      // the trip's own screen reads them.
       final journeys = await _withActiveJourney(tester);
+      final transactions = TransactionProvider();
+      addTearDown(transactions.dispose);
+      final settings = SettingsProvider();
+      addTearDown(settings.dispose);
+      await tester.runAsync(() async {
+        await transactions.initialize();
+        await settings.load();
+      });
 
-      await tester.pumpWidget(_app(journeys, AppTheme.dark()));
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<JourneyProvider>.value(value: journeys),
+            ChangeNotifierProvider(create: (_) => LocationProvider()),
+            ChangeNotifierProvider(create: (_) => ChecklistProvider()),
+            ChangeNotifierProvider<TransactionProvider>.value(
+              value: transactions,
+            ),
+            ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+          ],
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.dark(),
+            home: const JourneysScreen(),
+          ),
+        ),
+      );
+      await settleUi(tester);
+
+      // The card no longer draws the legacy list; it moved to the trip's own
+      // screen, inside Details, where the same trip's newer checklists also
+      // live.
+      await tester.tap(find.byKey(const ValueKey('open-journey')));
+      await settleUi(tester);
+
+      final toggle = find.byKey(const ValueKey('journey-details-toggle'));
+      await tester.scrollUntilVisible(
+        toggle,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await settleUi(tester);
+      await tester.tap(toggle);
       await settleUi(tester);
 
       expect(
-        find.text('Boots'),
+        find.text('Boots, Waterproof jacket, Headlamp, Water bottle'),
         findsOneWidget,
         reason:
-            'these rows have no ticks and no Pack-tab entry, so this card is '
-            'the only place they exist',
+            'these rows have no ticks and no Pack-tab entry, so the trip '
+            'screen is where they exist',
       );
     });
   });

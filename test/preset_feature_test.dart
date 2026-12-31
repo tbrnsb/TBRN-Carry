@@ -10,7 +10,7 @@ import 'package:daily_companion/providers/location_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/screens/checklists/checklists_screen.dart';
-import 'package:daily_companion/screens/journeys/journeys_screen.dart';
+import 'package:daily_companion/screens/journeys/add_journey_screen.dart';
 import 'package:daily_companion/services/notification_service.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
@@ -239,10 +239,8 @@ void main() {
       expect(find.text('Presets'), findsOneWidget);
       expect(find.text('Camping template'), findsOneWidget);
       expect(find.text('Weekend bag'), findsOneWidget);
-      expect(
-        find.text('2 items — used when starting a journey'),
-        findsOneWidget,
-      );
+      expect(find.text('2 items'), findsOneWidget);
+      expect(find.textContaining('used when starting'), findsNothing);
     });
 
     testWidgets('a checklist is SAVED AS a preset — the original stays', (
@@ -263,7 +261,7 @@ void main() {
       // write), then pumps build the route; the ITEM's tap starts the provider
       // write, so that one gets runAsync again.
       await tester.runAsync(() async {
-        await tester.tap(find.byType(PopupMenuButton).first);
+        await tester.tap(find.byType(PopupMenuButton<String>).first);
         await Future<void>.delayed(const Duration(milliseconds: 200));
       });
       await settleUi(tester);
@@ -287,51 +285,48 @@ void main() {
     });
   });
 
-  group("the journey sheet's preset and reminder controls", () {
-    Future<void> openStartCard(WidgetTester tester) async {
-      usePhoneLayout(tester, const Size(360, 2800));
-      final p = await seedProviders(tester);
-      await tester.pumpWidget(appOf(p, const JourneysScreen()));
-      await settleUi(tester);
-      await tester.tap(find.text('Start a new journey'));
-      await settleUi(tester);
-    }
+  group('the journey sheet\'s reminder control', () {
+    testWidgets(
+      'the start reminder switch appears inside More options for a future start',
+      (tester) async {
+        usePhoneLayout(tester, const Size(360, 2800));
+        final p = await seedProviders(tester);
 
-    testWidgets('both actions are on the card, and sit on the LEFT edge', (
-      tester,
-    ) async {
-      await openStartCard(tester);
+        // A draft whose start the user PICKED and which is still ahead. The
+        // model records "a start was picked" as startTime != createdAt, which is
+        // exactly what the screen reads back into _plannedStart. Next month, so
+        // it is future on any day the suite runs.
+        final now = DateTime.now();
+        final draft = Journey(
+          kind: JourneyKind.trip,
+          origin: 'Kathmandu',
+          destination: 'Pokhara',
+          startTime: DateTime(now.year, now.month + 1, 15, 9),
+          createdAt: now,
+        );
 
-      final addPreset = find.text('Add from preset');
-      final remindMe = find.text('Remind me');
-      expect(addPreset, findsOneWidget);
-      expect(remindMe, findsOneWidget);
-      // A bare TextButton in a Column CENTRES itself; these are wrapped in
-      // Align(centerLeft) so they share the left edge of the fields above
-      // them. The x is the widget's left — the card's content inset is the
-      // same for both, so closeness to the field's edge is the alignment.
-      final fieldX = tester.getTopLeft(find.byType(TextField).first).dx;
-      expect(
-        (tester.getTopLeft(addPreset).dx - fieldX).abs(),
-        lessThan(48),
-        reason: 'the action should start at the same edge as the fields',
-      );
-      expect((tester.getTopLeft(remindMe).dx - fieldX).abs(), lessThan(48));
-    });
+        await tester.pumpWidget(appOf(p, AddJourneyScreen(draft: draft)));
+        await settleUi(tester);
 
-    testWidgets('no presets yet says so, and says where they come from', (
-      tester,
-    ) async {
-      await openStartCard(tester);
+        expect(find.byType(AddJourneyScreen), findsOneWidget);
+        // A detail, not part of the simple form.
+        expect(find.text('Remind me before we start'), findsNothing);
 
-      await tester.tap(find.text('Add from preset'));
-      await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.byKey(const ValueKey('more-options-toggle')));
+        await settleUi(tester);
 
-      expect(
-        find.text('No presets yet — save one from a checklist’s menu first'),
-        findsOneWidget,
-      );
-    });
+        expect(find.text('Remind me before we start'), findsOneWidget);
+        // And it keeps the form's left edge.
+        final fieldX = tester.getTopLeft(find.byType(TextField).first).dx;
+        expect(
+          (tester.getTopLeft(find.text('Remind me before we start')).dx -
+                  fieldX)
+              .abs(),
+          lessThan(48),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   group('a schedule nobody can keep', () {

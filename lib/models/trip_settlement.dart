@@ -1,34 +1,8 @@
-/// Shared-trip settlement — the smallest set of transfers that clears a trip.
+/// Deterministic suggestions for settling a shared trip in whole minor units.
 ///
-/// Deliberately free of any `package:flutter` import. This is arithmetic on
-/// money, not UI, so it lives in plain Dart where it can be tested without a
-/// widget tree, a Hive box or a pump. Everything the screens show about
-/// "who owes whom" comes from here.
-///
-/// THE PROBLEM THIS SOLVES. Not "divide a bill by N" — that is one subtraction.
-/// The real situation is that N people each fronted different things at
-/// different places, and at the end nobody can compute who owes whom. So the
-/// input is what each person *paid*, and the output is the shortest list of
-/// payments that leaves everyone square.
-///
-///     You   taxi 4000 + lunch 1500       = 5500
-///     Raj   boat 3000 + dinner 2400      = 5400
-///     Sita  groceries 2000 + museum 1000 = 3000
-///     total 13900, three people, fair share 4633.33
-///     SETTLEMENT: Sita → Raj 767, Sita → You 867. Two transfers clear it.
-///
-/// WHAT "SMALLEST" MEANS. Greedily matching the largest creditor against the
-/// largest debtor, largest-first, produces at most `n - 1` transfers. There are
-/// many valid settlements — six transfers can also settle that trip — but a
-/// group of friends will not do six, and a list they cannot follow is the same
-/// as no list at all.
-///
-/// DETERMINISM IS A REQUIREMENT, not a nicety. Both sides are sorted
-/// *descending*, with the participant id as the tie-break, before matching. The
-/// same input therefore always produces identical output, which is what lets a
-/// settled transfer be recorded under a stable key: re-running the settlement
-/// after a new expense is added must not reshuffle the ticks the user already
-/// made, or the UI reorders under their thumb on every rebuild.
+/// Matching creditors and debtors in descending balance order clears all
+/// balances in at most one fewer payment than the number of participants.
+/// Participant IDs break ties so the same inputs always give the same result.
 library;
 
 /// One person's contribution to a shared trip.
@@ -82,6 +56,7 @@ class Transfer {
     required this.toId,
     required this.toName,
     required this.amountInPaise,
+    this.recordedKey,
   });
 
   /// Who pays.
@@ -103,7 +78,8 @@ class Transfer {
   /// same computation. `fromId>toId:amountInPaise` survives that, and two
   /// devices that both imported the same snapshot compute the same key for the
   /// same transfer — which is what stops a re-import duplicating ticks.
-  String get key => '$fromId>$toId:$amountInPaise';
+  final String? recordedKey;
+  String get key => recordedKey ?? '$fromId>$toId:$amountInPaise';
 
   /// The amount in rupees, for display. Exact: [amountInPaise] is a whole
   /// number of paise, so this never shows a spurious decimal.
@@ -185,11 +161,13 @@ class TripSettlement {
   /// reported separately as [unattributedInPaise] and shown on screen.
   final int totalInPaise;
 
-  /// The trip's real cost: [totalInPaise] plus [unattributedInPaise].
+  /// The trip's real cost for SETTLEMENT: [totalInPaise] plus
+  /// [unattributedInPaise]. Trashed trip expenses stay in this read, because
+  /// the money was really spent on the trip.
   ///
-  /// What the journey page's "Spent" tile shows. Two screens about the same trip
-  /// quoting two different totals is the exact bug this split exists to prevent,
-  /// so both numbers come from here and the difference is always explained.
+  /// NOT the display total. The card, the row, the hero and the widget read
+  /// `TransactionProvider.tripSpendForJourney`, which keeps only live rows so
+  /// the headline agrees with the expense list beside it.
   int get tripTotalInPaise => totalInPaise + unattributedInPaise;
 
   /// Trip money no participant is recorded as having paid, in paise.
@@ -216,11 +194,63 @@ class TripSettlement {
 
   /// True when no money needs to move at all — either nobody owes anything, or
   /// there is nobody to owe between.
-  bool get isSettled => !isShared || transfers.isEmpty;
+  bool get isSettled => !isShared || (!hasUnattributed && transfers.isEmpty);
 
   /// What still needs to move, in paise. Zero once [isSettled].
   int get outstandingInPaise =>
       transfers.fold<int>(0, (sum, t) => sum + t.amountInPaise);
+
+  /// Whether every transfer has been marked paid.
+  ///
+  /// True when there is nothing to pay at all: every transfer in an empty list
+  /// is settled, and a trip with no transfers is already even. This is the
+  /// question the summary asks before it prints "Everyone is even." or offers
+  /// the settle action.
+  bool allPaid(Set<String> settledKeys) {
+    return !hasUnattributed &&
+        transfers.every((transfer) => settledKeys.contains(transfer.key));
+  }
+
+  /// The balances as they stand once [settledKeys] have been paid.
+  ///
+  /// A settled transfer moves its amount from the payer's net toward zero and
+  /// the payee's net toward zero: the payer owed it, so paying adds it back;
+  /// the payee was owed it, so receiving subtracts it. Every other balance is
+  /// untouched.
+  ///
+  /// Keys, not rows: the settlement is recomputed from the expenses, so a
+  /// stored tick can outlive the transfer it named. A key that matches nothing
+  /// is IGNORED — it must not crash, and it must not zero somebody who never
+  /// paid anything. Iterating the transfers rather than the keys makes that
+  /// automatic, and makes a duplicated key harmless: each transfer is applied
+  /// at most once per call.
+  ///
+  /// The original [balances] are not mutated; a fresh list is returned, so
+  /// clearing the ticks (Reopen) restores the original figures by definition.
+  List<ParticipantBalance> balancesAfterPaid(Set<String> settledKeys) {
+    if (settledKeys.isEmpty || transfers.isEmpty) return balances;
+
+    final deltas = <String, int>{};
+    for (final transfer in transfers) {
+      if (!settledKeys.contains(transfer.key)) continue;
+      deltas[transfer.fromId] =
+          (deltas[transfer.fromId] ?? 0) + transfer.amountInPaise;
+      deltas[transfer.toId] =
+          (deltas[transfer.toId] ?? 0) - transfer.amountInPaise;
+    }
+    if (deltas.isEmpty) return balances;
+
+    return [
+      for (final balance in balances)
+        ParticipantBalance(
+          id: balance.id,
+          name: balance.name,
+          amountPaidInPaise: balance.amountPaidInPaise,
+          shareInPaise: balance.shareInPaise,
+          netInPaise: balance.netInPaise + (deltas[balance.id] ?? 0),
+        ),
+    ];
+  }
 
   /// [id]'s balance, or null when they are not on this trip.
   ///
@@ -250,10 +280,27 @@ double rupees(int value) => value / 100;
 TripSettlement settlementFor(
   List<ParticipantTotal> totals, {
   int unattributedInPaise = 0,
+  Set<String> paidKeys = const {},
+  String keyPrefix = '',
 }) {
+  final balances = balancesFor(totals);
+  final names = {for (final total in totals) total.id: total.name};
+  final paid = [for (final key in paidKeys) ?_readPaidTransfer(key, names)];
+  final recorded = TripSettlement(
+    balances: balances,
+    transfers: paid,
+    totalInPaise: 0,
+    isShared: isShared(totals),
+  );
+  final deltas = recorded.balancesAfterPaid(paidKeys);
+  final outstanding = _suggestTransfers(deltas);
   return TripSettlement(
-    balances: balancesFor(totals),
-    transfers: settle(totals),
+    balances: balances,
+    transfers: [
+      ...paid,
+      for (final payment in outstanding)
+        _assignPaymentKey(payment, keyPrefix, paidKeys),
+    ],
     totalInPaise: totals.fold<int>(0, (sum, t) => sum + t.amountPaidInPaise),
     isShared: isShared(totals),
     unattributedInPaise: unattributedInPaise,
@@ -285,47 +332,57 @@ List<ParticipantBalance> balancesFor(List<ParticipantTotal> totals) {
   ];
 }
 
-/// The minimum set of transfers that leaves everyone on the trip square.
-///
-/// The steps, in the order they matter:
-///
-/// 1. Fewer than two participants is not a settlement. Returns empty rather
-///    than dividing by the headcount, so an empty participant list cannot
-///    produce a division by zero or a nonsense answer on screen.
-/// 2. Every share is a whole number of paise and the shares sum to the total
-///    *exactly* — 13900 across three people does not divide, and a screen whose
-///    per-person shares do not add up to the headline figure is worse than one
-///    with no settlement at all.
-/// 3. `net = paid − share`, so creditors and debtors fall out of the same
-///    subtraction and the nets sum to zero by construction.
-/// 4. Greedy largest-first matching.
-///
-/// [totals] is not mutated; the returned list is a fresh, ordered one.
-List<Transfer> settle(List<ParticipantTotal> totals) {
-  if (!isShared(totals)) return const [];
+/// Suggested transfers that leave every participant square.
+List<Transfer> settle(List<ParticipantTotal> totals) =>
+    _suggestTransfers(balancesFor(totals));
 
-  final n = totals.length;
-  final totalInPaise = _totalOf(totals);
-  final shares = equalShares(totalInPaise: totalInPaise, totals: totals);
+Transfer? _readPaidTransfer(String key, Map<String, String> names) {
+  final match = RegExp(r'^(?:[A-Z]{3}\|)?([^>]+)>([^:]+):(\d+)(?:#\d+)?$')
+      .firstMatch(key);
+  if (match == null) return null;
+  final from = match[1]!;
+  final to = match[2]!;
+  final amount = int.tryParse(match[3]!);
+  if (from == to || amount == null || amount <= 0) return null;
+  final fromName = names[from];
+  final toName = names[to];
+  if (fromName == null || toName == null) return null;
+  return Transfer(
+    fromId: from,
+    fromName: fromName,
+    toId: to,
+    toName: toName,
+    amountInPaise: amount,
+    recordedKey: key,
+  );
+}
 
-  final nets = <_Balance>[
-    for (var i = 0; i < n; i++)
+Transfer _assignPaymentKey(Transfer transfer, String prefix, Set<String> paid) {
+  final base = '$prefix${transfer.key}';
+  var key = base;
+  for (var occurrence = 2; paid.contains(key); occurrence++) {
+    key = '$base#$occurrence';
+  }
+  return Transfer(
+    fromId: transfer.fromId,
+    fromName: transfer.fromName,
+    toId: transfer.toId,
+    toName: transfer.toName,
+    amountInPaise: transfer.amountInPaise,
+    recordedKey: key,
+  );
+}
+
+List<Transfer> _suggestTransfers(List<ParticipantBalance> balances) {
+  if (balances.length < 2) return const [];
+  final nets = [
+    for (final balance in balances)
       _Balance(
-        id: totals[i].id,
-        name: totals[i].name,
-        netInPaise: totals[i].amountPaidInPaise - shares[i],
+        id: balance.id,
+        name: balance.name,
+        netInPaise: balance.netInPaise,
       ),
   ];
-
-  // The whole design rests on this. If it ever failed, the transfers below
-  // would not add up to what is owed and the screen would be confidently wrong,
-  // so it is asserted rather than assumed.
-  assert(
-    nets.fold<int>(0, (sum, e) => sum + e.netInPaise) == 0,
-    'participant shares must sum to the trip total exactly; '
-    '${shares.fold<int>(0, (sum, v) => sum + v)} against $totalInPaise',
-  );
-
   final creditors = nets.where((e) => e.netInPaise > 0).toList()
     ..sort(_byCredit);
   // Debtiest first, which is the *most negative* net. Sorting debtors by net

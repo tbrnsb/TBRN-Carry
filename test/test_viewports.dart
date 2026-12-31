@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -129,4 +130,12 @@ void usePhoneLayout(WidgetTester tester, Size size, {String? because}) {
   useViewport(tester, size);
   final watch = OverflowWatch.install();
   addTearDown(() => expectNoOverflow(tester, watch: watch, because: because));
+}
+
+/// The test engine has no Android monospace family. Use bundled digits in
+/// receipt snapshots so amounts remain legible instead of rendering as blocks.
+Future<void> loadReceiptTestFont() async {
+  final font = FontLoader('monospace')
+    ..addFont(rootBundle.load('assets/fonts/BricolageGrotesque.ttf'));
+  await font.load();
 }

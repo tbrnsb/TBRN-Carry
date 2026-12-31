@@ -12,6 +12,7 @@ import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/checklist_provider.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
 import 'package:daily_companion/providers/location_provider.dart';
+import 'package:daily_companion/providers/savings_provider.dart';
 import 'package:daily_companion/providers/budget_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
@@ -20,13 +21,14 @@ import 'package:daily_companion/screens/home_screen.dart';
 import 'package:daily_companion/screens/journeys/journey_detail_screen.dart';
 import 'package:daily_companion/screens/journeys/journeys_screen.dart';
 import 'package:daily_companion/screens/locations/locations_screen.dart';
+import 'package:daily_companion/screens/overview_screen.dart';
 import 'package:daily_companion/screens/settings_screen.dart';
 import 'package:daily_companion/screens/transactions/add_expense_sheet.dart';
 import 'package:daily_companion/screens/transactions/transactions_screen.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/widgets/leader_row.dart';
 import 'package:daily_companion/widgets/app_gear.dart';
-import 'package:daily_companion/widgets/app_stat_tile.dart';
 import 'package:daily_companion/widgets/spend_breakdown_card.dart';
 
 import 'test_viewports.dart';
@@ -155,8 +157,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  group('journey stat tiles', () {
-    testWidgets('a 360dp phone puts the money tile on its own full-width row', (
+  group('the journey facts at 360dp', () {
+    testWidgets('the Spent hero and the spending total read at full width', (
       tester,
     ) async {
       usePhoneLayout(
@@ -170,45 +172,18 @@ void main() {
       await tester.pumpWidget(_app(p, JourneyDetailScreen(journey: journey)));
       await settleUi(tester);
 
-      expect(find.byType(AppStatTile), findsNWidgets(3));
-
-      final rects = [
-        for (var i = 0; i < 3; i++)
-          tester.getRect(find.byType(AppStatTile).at(i)),
-      ];
-
-      // Tiles 0 and 1 share a row; the money tile sits below them.
-      expect(rects[0].top, moreOrLessEquals(rects[1].top));
+      // ONE hero amount, and the list's own header total. No tiles, no
+      // leaders around the trip's facts any more.
+      expect(find.byKey(const ValueKey('journey-spent-hero')), findsOneWidget);
       expect(
-        rects[2].top,
-        greaterThan(rects[0].bottom),
-        reason: 'the Spent tile must drop to its own row below 600dp',
+        find.byKey(const ValueKey('journey-spending-total')),
+        findsOneWidget,
       );
-      expect(
-        rects[2].width,
-        greaterThan(rects[0].width),
-        reason: 'the money tile takes the whole measure, not a third of it',
-      );
-    });
-
-    testWidgets('a wide viewport keeps all three tiles on one row', (
-      tester,
-    ) async {
-      usePhoneLayout(tester, _wide);
-
-      final p = await _seed(tester);
-      final journey = p.journeys.journeys.single;
-      await tester.pumpWidget(_app(p, JourneyDetailScreen(journey: journey)));
-      await settleUi(tester);
-
-      final rects = [
-        for (var i = 0; i < 3; i++)
-          tester.getRect(find.byType(AppStatTile).at(i)),
-      ];
-
-      expect(rects[0].top, moreOrLessEquals(rects[2].top));
-      expect(rects[0].width, moreOrLessEquals(rects[2].width));
-      expect(rects[0].right, lessThan(rects[1].left));
+      expect(find.byType(LeaderRow), findsNothing);
+      // The linked pack stays on the page as a single progress line.
+      expect(find.byKey(const ValueKey('journey-pack-row')), findsOneWidget);
+      expect(find.text('1/3'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('the full amount is not truncated at 360dp', (tester) async {
@@ -221,7 +196,72 @@ void main() {
 
       // The seeded expense is 1250.50, so the whole formatted amount has to be
       // present as one piece of text rather than an ellipsised prefix.
-      expect(find.text('Rs. 1,250.5'), findsOneWidget);
+      final hero = find.byKey(const ValueKey('journey-spent-hero'));
+      expect(
+        find.descendant(of: hero, matching: find.text('Rs. 1,250.50')),
+        findsOneWidget,
+      );
+      final total = find.byKey(const ValueKey('journey-spending-total'));
+      expect(
+        find.descendant(of: total, matching: find.text('Rs. 1,250.50')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a pack that is not there yet offers one Pack sheet', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phoneSmall);
+      final p = await _seed(tester);
+      // The trip has no checklist: the Pack row is an offer in Details, not
+      // "No pack" and not a block of its own.
+      await tester.runAsync(() async {
+        await StorageService().clear();
+        final journey = Journey(
+          destination: 'Pokhara',
+          origin: 'Kathmandu',
+          startTime: DateTime.now().subtract(const Duration(days: 2)),
+        );
+        await StorageService().addJourney(journey);
+        await p.journeys.initialize();
+      });
+      final journey = p.journeys.journeys.single;
+
+      await tester.pumpWidget(_app(p, JourneyDetailScreen(journey: journey)));
+      await settleUi(tester);
+
+      expect(find.byKey(const ValueKey('journey-pack-row')), findsNothing);
+      final toggle = find.byKey(const ValueKey('journey-details-toggle'));
+      await tester.ensureVisible(toggle);
+      await tester.pump();
+      await tester.tap(toggle);
+      await settleUi(tester);
+
+      final packAction = find.byKey(const ValueKey('journey-link-pack'));
+      expect(packAction, findsOneWidget);
+      // The FAB floats over the lower page; scroll the row clear before tapping.
+      await tester.ensureVisible(packAction);
+      await tester.pump();
+      // There is no second Packing section anywhere.
+      expect(find.text('Packing'), findsNothing);
+
+      // The row's one door is the Pack sheet, with both choices.
+      await tester.tap(packAction);
+      await settleUi(tester);
+      // Journey details is itself a sheet. Only the new sheet is the
+      // chooser, the other Pack label belongs to the row we just opened.
+      final chooser = find.ancestor(
+        of: find.byKey(const ValueKey('link-existing-pack')),
+        matching: find.byType(BottomSheet),
+      );
+      expect(chooser, findsOneWidget);
+      expect(
+        find.descendant(of: chooser, matching: find.text('Pack')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('link-existing-pack')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pack-for-this-trip')), findsOneWidget);
     });
   });
 
@@ -278,7 +318,7 @@ void main() {
         reason: 'below 400dp the donut and the legend must not share a row',
       );
       // The whole measure is available, so a long amount is not cut.
-      expect(find.text('€ 1,234.5'), findsOneWidget);
+      expect(find.text('1,234.50 €'), findsOneWidget);
     });
 
     testWidgets('a wide viewport keeps the donut beside the legend', (
@@ -524,7 +564,7 @@ void main() {
   });
 
   group('the dock', () {
-    testWidgets('has exactly four tabs and no Settings destination', (
+    testWidgets('has exactly five tabs and no Settings destination', (
       tester,
     ) async {
       usePhoneLayout(tester, TestViewports.phoneSmall);
@@ -538,21 +578,26 @@ void main() {
 
       expect(
         destinations.length,
-        4,
-        reason: 'Settings is a drawer opened from the gear, not a fifth tab',
+        5,
+        reason: 'Settings is a drawer opened from the gear, not a sixth tab',
       );
-      // `destinations` is typed List<Widget>; the labels live on
-      // NavigationDestination, which is what every destination in this dock is.
-      final labels = destinations
-          .map((d) => (d as NavigationDestination).label)
+      final labels = tester
+          .widgetList<NavigationDestination>(
+            find.descendant(
+              of: find.byType(NavigationBar),
+              matching: find.byType(NavigationDestination),
+            ),
+          )
+          .map((d) => d.label)
           .toList();
 
       expect(labels, [
         'Transactions',
-        'Journey',
+        'Trips',
+        'Overview',
         'Pack',
         'Places',
-      ], reason: 'the dock order is fixed and money leads');
+      ], reason: 'the dock order is fixed and Overview is the home tab');
       expect(
         find.descendant(
           of: find.byType(NavigationBar),
@@ -581,7 +626,13 @@ void main() {
       // has to render inside.
       final slot = bar.width / count;
 
-      for (final label in ['Transactions', 'Journey', 'Pack', 'Places']) {
+      for (final label in [
+        'Transactions',
+        'Trips',
+        'Overview',
+        'Pack',
+        'Places',
+      ]) {
         final finder = find.descendant(
           of: find.byType(NavigationBar),
           matching: find.text(label),
@@ -603,13 +654,13 @@ void main() {
   });
 
   group('the settings gear', () {
-    testWidgets('is on the app bar of all four tabs', (tester) async {
+    testWidgets('is on the app bar of all five tabs', (tester) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
 
       await tester.pumpWidget(_navApp());
       await settleUi(tester);
 
-      for (var tab = 0; tab < 4; tab++) {
+      for (var tab = 0; tab < 5; tab++) {
         await tester.tap(find.byType(NavigationDestination).at(tab));
         await settleUi(tester);
 
@@ -637,7 +688,7 @@ void main() {
       await settleUi(tester);
 
       // Start on Places so a bug that ignores the tapped index is visible.
-      await tester.tap(find.byType(NavigationDestination).at(3));
+      await tester.tap(find.byType(NavigationDestination).at(4));
       await settleUi(tester);
 
       await tester.tap(find.byKey(AppGearButton.buttonKey));
@@ -664,7 +715,10 @@ void main() {
       await tester.tap(find.byKey(AppGearButton.buttonKey));
       await settleUi(tester);
 
-      // The settings the drawer is actually for. If the route stopped building
+      await tester.tap(find.byKey(const ValueKey('settings-all')));
+      await settleUi(tester);
+
+      // Check the full settings index. If the route stopped building
       // them this test fails instead of a user finding an empty screen.
       //
       // Asserted by their ROW KEYS rather than their labels: a label is a thing
@@ -676,6 +730,14 @@ void main() {
         'settings-row-number-style',
         'settings-row-currency',
       ]) {
+        // Settings is a lazy list and the page grew new groups; a row below the
+        // fold is not built until it is scrolled to. Scrolling is what makes
+        // this test about the screen rather than about the viewport height.
+        await tester.scrollUntilVisible(
+          find.byKey(ValueKey(key)),
+          160,
+          scrollable: find.byType(Scrollable).last,
+        );
         expect(
           find.byKey(ValueKey(key)),
           findsOneWidget,
@@ -706,7 +768,8 @@ Type _screenForTab(int tab) {
   return switch (tab) {
     0 => TransactionsScreen,
     1 => JourneysScreen,
-    2 => ChecklistsScreen,
+    2 => OverviewScreen,
+    3 => ChecklistsScreen,
     _ => LocationsScreen,
   };
 }
@@ -719,6 +782,7 @@ Widget _navApp() {
       ChangeNotifierProvider(create: (_) => LocationProvider()),
       ChangeNotifierProvider(create: (_) => BudgetProvider()),
       ChangeNotifierProvider(create: (_) => TransactionProvider()),
+      ChangeNotifierProvider(create: (_) => SavingsProvider()),
       ChangeNotifierProvider(create: (_) => SettingsProvider()),
     ],
     child: MaterialApp(

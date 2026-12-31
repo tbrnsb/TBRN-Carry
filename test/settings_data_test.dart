@@ -26,6 +26,7 @@ void main() {
       expect(counts.locationLogs, 0);
       expect(counts.transactions, 0);
       expect(counts.journeys, 0);
+      expect(counts.savingsGoals, 0);
       expect(counts.customCategories, 0);
       expect(counts.total, 0);
       expect(counts.isEmpty, isTrue);
@@ -61,6 +62,14 @@ void main() {
       );
       await StorageService().addExpenseCategory('Coffee');
 
+      await StorageService().addSavingsGoal(
+        SavingsGoal(
+          name: 'Rainy day',
+          period: SavingsPeriod.month,
+          targetAmount: 5000,
+        ),
+      );
+
       final counts = await StorageService().getStorageCounts();
 
       expect(counts.checklists, 1);
@@ -69,10 +78,11 @@ void main() {
       expect(counts.locationLogs, 1);
       expect(counts.transactions, 1);
       expect(counts.journeys, 1);
+      expect(counts.savingsGoals, 1);
       expect(counts.customCategories, 1);
-      // Seven boxes: checklist, checklist item, location, location log,
-      // transaction, journey, custom category.
-      expect(counts.total, 7);
+      // Eight boxes: checklist, checklist item, location, location log,
+      // transaction, journey, savings goal, custom category.
+      expect(counts.total, 8);
       expect(counts.isEmpty, isFalse);
     });
 
@@ -92,6 +102,13 @@ void main() {
           description: 'Lunch',
         ),
       );
+      await StorageService().addSavingsGoal(
+        SavingsGoal(
+          name: 'Rainy day',
+          period: SavingsPeriod.month,
+          targetAmount: 5000,
+        ),
+      );
 
       await StorageService().clear();
 
@@ -102,6 +119,7 @@ void main() {
       expect(await StorageService().getAllJourneys(), isEmpty);
       expect(await StorageService().getAllTransactions(), isEmpty);
       expect(await StorageService().getAllLocations(), isEmpty);
+      expect(await StorageService().getAllSavingsGoals(), isEmpty);
     });
   });
 
@@ -227,7 +245,11 @@ void main() {
       addTearDown(() => file.parent.deleteSync(recursive: true));
 
       final written = await file.readAsString();
-      expect(written.trim(), 'date,description,amount,category,type');
+      expect(
+        written.trim(),
+        'date,description,amount,category,type,time,payment,place,'
+        'latitude,longitude,journey_id,journey_stop_id,currency',
+      );
     });
 
     test('quotes are escaped by doubling them', () async {

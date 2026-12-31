@@ -1,8 +1,11 @@
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:daily_companion/models/index.dart';
+import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/utils/format.dart';
@@ -122,12 +125,55 @@ void main() {
       expect(provider.balance, -200);
     });
 
+    test('actualBalance is all time; balance is the period', () async {
+      final provider = await _providerFor(2024, 2);
+      await provider.addTransaction(
+        _income(7400, 'salary', date: DateTime(2024, 1, 15)),
+      );
+      await provider.addTransaction(
+        _expense(1210, ExpenseCategory.food, date: DateTime(2024, 2, 3)),
+      );
+
+      // The user's own example: October 7,400 and November -1,210 is 6,190
+      // actually held, while November's net is -1,210.
+      expect(provider.balance, -1210);
+      expect(provider.actualBalance, 6190);
+      expect(provider.actualPaymentSplit.total, 6190);
+    });
+
     test('average daily spending divides expenses by days in month', () async {
       final provider = await _providerFor(2024, 1);
       await provider.addTransaction(_expense(310, ExpenseCategory.food));
 
       // January has 31 days.
       expect(provider.getAverageDailySpending(), closeTo(10, 0.0001));
+    });
+
+    test('the current month divides by the days so far', () async {
+      // Mid-month, because on the last day days-so-far equals the month's
+      // length and the test would pass with the full-month divisor too. The
+      // 15th makes the two answers different: 600/15 = 40, not 600/30 = 20.
+      await withClock(Clock.fixed(DateTime(2026, 11, 15, 12)), () async {
+        final provider = await _providerFor(2026, 11);
+        await provider.addTransaction(
+          _expense(600, ExpenseCategory.food, date: DateTime(2026, 11, 5)),
+        );
+
+        expect(provider.getAverageDailySpending(), closeTo(40, 0.0001));
+      });
+    });
+
+    test('a past month still divides by its full length', () async {
+      await withClock(Clock.fixed(DateTime(2026, 11, 30, 12)), () async {
+        final provider = await _providerFor(2026, 10);
+        await provider.addTransaction(
+          _expense(3485, ExpenseCategory.food, date: DateTime(2026, 10, 5)),
+        );
+
+        // 3,485 / 31 = 112.419..., which the reports printed as 112.42.
+        expect(provider.getAverageDailySpending(), closeTo(3485 / 31, 0.001));
+        expect(provider.getAverageDailySpending(), closeTo(112.42, 0.01));
+      });
     });
 
     test('average daily spending is zero without a month loaded', () async {
@@ -253,6 +299,27 @@ void main() {
       expect(reloadedIncome, isA<Income>());
       expect(reloadedIncome.amount, 200.75);
       expect((reloadedIncome as Income).category, 'freelance');
+    });
+
+    test('the stored half-hour survives a write and reload', () async {
+      // N2's promise the other way round: a row filed AT 9:15 comes back from
+      // storage as 9:15, not as the midnight a truncation would have written.
+      final provider = await _providerFor(2026, 10);
+      final backdated = _expense(
+        500,
+        ExpenseCategory.food,
+        description: 'Morning at 9:15',
+        date: DateTime(2026, 10, 30, 9, 15),
+      );
+      await provider.addTransaction(backdated);
+      await provider.loadTransactionsForMonth(2026, 10);
+
+      final reloaded = provider.transactions.firstWhere(
+        (t) => t.id == backdated.id,
+      ) as Expense;
+      expect(reloaded.date.hour, 9);
+      expect(reloaded.date.minute, 15);
+      expect(reloaded.date.day, 30);
     });
 
     test('a stored record with no type key loads as an expense', () async {
@@ -656,29 +723,322 @@ void main() {
     });
   });
 
+  group('a category\'s whole history', () {
+    tearDown(() {
+      // CategoryRegistry is process-wide; a custom category published here
+      // would otherwise leak into every later test in this file.
+      CategoryRegistry.setCustomCategories(const []);
+    });
+
+    test('every live month is included, not only the loaded one', () async {
+      final provider = await _providerFor(2024, 1);
+      await provider.addTransaction(
+        _expense(100, ExpenseCategory.food, description: 'Lunch'),
+      );
+      await provider.addTransaction(
+        _expense(
+          50,
+          ExpenseCategory.food,
+          date: DateTime(2023, 12, 20),
+          description: 'Old lunch',
+        ),
+      );
+      await provider.addTransaction(
+        _expense(25, ExpenseCategory.travel, description: 'Taxi'),
+      );
+
+      final food = provider.transactionsForCategory(
+        CategoryRegistry.metaFor(ExpenseCategory.food),
+      );
+
+      expect(
+        food.map((t) => t.description),
+        containsAll(['Lunch', 'Old lunch']),
+        reason: 'the loaded month must not decide what the category contains',
+      );
+      expect(food.map((t) => t.description), isNot(contains('Taxi')));
+    });
+
+    test('a deleted row leaves the category', () async {
+      final provider = await _providerFor(2024, 1);
+      final lunch = _expense(100, ExpenseCategory.food, description: 'Lunch');
+      final dinner = _expense(200, ExpenseCategory.food, description: 'Dinner');
+      await provider.addTransaction(lunch);
+      await provider.addTransaction(dinner);
+
+      await provider.deleteTransaction(lunch.id);
+
+      final food = provider.transactionsForCategory(
+        CategoryRegistry.metaFor(ExpenseCategory.food),
+      );
+      expect(food.map((t) => t.description), ['Dinner']);
+    });
+
+    test('a custom expense matches its resolved category', () async {
+      CategoryRegistry.setCustomCategories([
+        const CustomCategory(name: 'Coffee'),
+      ]);
+      final provider = await _providerFor(2024, 1);
+      await provider.addTransaction(
+        _expense(
+          120,
+          ExpenseCategory.other,
+          custom: 'Coffee',
+          description: 'Latte',
+        ),
+      );
+      await provider.addTransaction(
+        _expense(80, ExpenseCategory.other, custom: 'Tea', description: 'Chai'),
+      );
+
+      final coffee = provider.transactionsForCategory(
+        CategoryRegistry.metaFor(ExpenseCategory.other, customName: 'Coffee'),
+      );
+
+      expect(coffee.map((t) => t.description), ['Latte']);
+    });
+
+    test(
+      'a renamed category still gathers rows written under the old name',
+      () async {
+        CategoryRegistry.setCustomCategories([
+          const CustomCategory(name: 'Meals', aliases: ['Coffee']),
+        ]);
+        final provider = await _providerFor(2024, 1);
+        await provider.addTransaction(
+          _expense(
+            120,
+            ExpenseCategory.other,
+            custom: 'Coffee',
+            description: 'Latte',
+          ),
+        );
+
+        // Opening from the CURRENT meta must include the old row, and opening
+        // from the old meta (what a past row carries) must not miss it either.
+        final fromCurrent = provider.transactionsForCategory(
+          CategoryRegistry.metaForCustom(
+            const CustomCategory(name: 'Meals', aliases: ['Coffee']),
+          ),
+        );
+        final fromOld = provider.transactionsForCategory(
+          CategoryRegistry.metaFor(ExpenseCategory.other, customName: 'Coffee'),
+        );
+
+        expect(fromCurrent.map((t) => t.description), ['Latte']);
+        expect(fromOld.map((t) => t.description), ['Latte']);
+      },
+    );
+
+    test(
+      'income matches the income category and not the expense side',
+      () async {
+        final provider = await _providerFor(2024, 1);
+        await provider.addTransaction(
+          _income(2000, 'salary', description: 'Pay'),
+        );
+        await provider.addTransaction(
+          _expense(100, ExpenseCategory.food, description: 'Lunch'),
+        );
+
+        final salary = provider.transactionsForCategory(
+          CategoryRegistry.metaForIncome('salary'),
+          isIncome: true,
+        );
+
+        expect(salary.map((t) => t.description), ['Pay']);
+        expect(
+          provider
+              .transactionsForCategory(
+                CategoryRegistry.metaForIncome('salary'),
+                isIncome: false,
+              )
+              .isEmpty,
+          isTrue,
+        );
+      },
+    );
+  });
+
+  group('currency change', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+    });
+
+    test(
+      'Only new entries stamps history and leaves new rows current',
+      () async {
+        final settings = SettingsProvider();
+        final provider = TransactionProvider(settings: settings);
+        await provider.loadTransactionsForMonth(2024, 1);
+        await provider.addTransaction(
+          _expense(120, ExpenseCategory.food, description: 'History row'),
+        );
+
+        await provider.changeCurrency(Currency.usd, updateExisting: false);
+
+        expect(settings.currency, Currency.usd);
+        final history = (await StorageService().getAllTransactions()).single;
+        expect(history.displaySymbol, 'Rs. ');
+        // The totals/rows written after the change follow the new currency.
+        expect(
+          AppFormat.money(120, symbol: settings.currency.symbol),
+          '120.00 \$',
+        );
+
+        await provider.addTransaction(
+          _expense(10, ExpenseCategory.food, description: 'New row'),
+        );
+        final fresh = (await StorageService().getAllTransactions()).firstWhere(
+          (t) => t.description == 'New row',
+        );
+        expect(fresh.displaySymbol, isNull);
+      },
+    );
+
+    test('Change all clears every per-record symbol', () async {
+      final settings = SettingsProvider();
+      await StorageService().addTransaction(
+        Expense(
+          amount: 120,
+          category: ExpenseCategory.food,
+          description: 'History row',
+          displaySymbol: '\$',
+        ),
+      );
+      final provider = TransactionProvider(settings: settings);
+      await provider.loadTransactionsForMonth(2024, 1);
+
+      await provider.changeCurrency(Currency.inr, updateExisting: true);
+
+      expect(settings.currency, Currency.inr);
+      final stored = (await StorageService().getAllTransactions()).single;
+      expect(stored.displaySymbol, isNull);
+      expect(AppFormat.money(120, symbol: settings.currency.symbol), '₹120.00');
+    });
+
+    test('choosing the same currency changes nothing', () async {
+      final settings = SettingsProvider();
+      final provider = TransactionProvider(settings: settings);
+      await provider.loadTransactionsForMonth(2024, 1);
+      await provider.addTransaction(
+        _expense(120, ExpenseCategory.food, description: 'History row'),
+      );
+
+      await provider.changeCurrency(Currency.rs, updateExisting: true);
+
+      expect(settings.currency, Currency.rs);
+      final stored = (await StorageService().getAllTransactions()).single;
+      expect(stored.displaySymbol, isNull);
+    });
+  });
+
   group('money formatting', () {
-    test('the currency symbol is not spaced twice', () {
-      expect(AppFormat.money(1234.5, symbol: 'Rs. '), 'Rs. 1,234.5');
-      expect(AppFormat.money(1234.5, symbol: '\$'), '\$1,234.5');
-      expect(AppFormat.money(1234.5, symbol: '€ '), '€ 1,234.5');
+    test('rupees lead and the other marks follow the figure', () {
+      expect(AppFormat.money(1234.5, symbol: 'Rs. '), 'Rs. 1,234.50');
+      expect(AppFormat.money(1234.5, symbol: '\$'), '1,234.50 \$');
+      expect(AppFormat.money(1234.5, symbol: '€'), '1,234.50 €');
     });
 
     test('signedMoney marks expenses negative and income positive', () {
       expect(
         AppFormat.signedMoney(100, isExpense: true, symbol: 'Rs. '),
-        '-Rs. 100',
+        '-Rs. 100.00',
       );
       expect(
         AppFormat.signedMoney(100, isExpense: false, symbol: 'Rs. '),
-        '+Rs. 100',
+        '+Rs. 100.00',
+      );
+      expect(
+        AppFormat.signedMoney(100, isExpense: true, symbol: '\$'),
+        '-100.00 \$',
       );
     });
 
     test('signedMoney is safe for an amount that is already negative', () {
       expect(
         AppFormat.signedMoney(-50, isExpense: false, symbol: '\$'),
-        '+\$50',
+        '+50.00 \$',
       );
+    });
+  });
+
+  group('the ledger reading order is the stored moment, newest first', () {
+    // `transactionsNewestFirst` is THE ordering rule: the screen's day groups
+    // draw from it, so a unit test here is the "day grouping sorts by time"
+    // test — without betting on a screen's rendering clocks.
+    test('within one day, the later hour sits above the earlier one', () async {
+      final provider = await _providerFor(2026, 10);
+      await provider.addTransaction(
+        _expense(
+          100,
+          ExpenseCategory.food,
+          description: 'Afternoon snack',
+          date: DateTime(2026, 10, 30, 14, 30),
+        ),
+      );
+      await provider.addTransaction(
+        _expense(
+          150,
+          ExpenseCategory.food,
+          description: 'Backdated breakfast',
+          date: DateTime(2026, 10, 30, 9, 15),
+        ),
+      );
+
+      final order = transactionsNewestFirst(provider.filteredTransactions)
+          .map((t) => t.description)
+          .toList();
+      expect(order, ['Afternoon snack', 'Backdated breakfast']);
+    });
+
+    test(
+      'a newer day comes first even when the older day is late at night',
+      () async {
+        final provider = await _providerFor(2026, 10);
+        await provider.addTransaction(
+          _expense(
+            100,
+            ExpenseCategory.food,
+            description: 'Late night the day before',
+            date: DateTime(2026, 10, 29, 23, 0),
+          ),
+        );
+        await provider.addTransaction(
+          _expense(
+            100,
+            ExpenseCategory.food,
+            description: 'Early the next morning',
+            date: DateTime(2026, 10, 30, 8, 0),
+          ),
+        );
+
+        final order = transactionsNewestFirst(provider.filteredTransactions)
+            .map((t) => t.description)
+            .toList();
+        // Newer DAY first; only within a day does the clock decide.
+        expect(order, ['Early the next morning', 'Late night the day before']);
+      },
+    );
+
+    test('the ordering sorts a copy — the ledger itself is untouched', () {
+      final rows = [
+        _expense(
+          10,
+          ExpenseCategory.food,
+          description: 'Earlier',
+          date: DateTime(2026, 10, 30, 8, 0),
+        ),
+        _expense(
+          20,
+          ExpenseCategory.travel,
+          description: 'Later',
+          date: DateTime(2026, 10, 30, 20, 0),
+        ),
+      ];
+      final view = transactionsNewestFirst(rows);
+      expect(view.first.description, 'Later');
+      expect(rows.first.description, 'Earlier', reason: 'no in-place sort');
     });
   });
 }

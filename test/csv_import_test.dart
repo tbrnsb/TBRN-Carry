@@ -1,15 +1,22 @@
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
+import 'package:daily_companion/providers/location_provider.dart';
+import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
+import 'package:daily_companion/screens/transactions/csv_import_sheet.dart';
 import 'package:daily_companion/services/csv_document.dart';
 import 'package:daily_companion/services/csv_import.dart';
 import 'package:daily_companion/services/storage_service.dart';
+import 'package:daily_companion/theme/app_theme.dart';
 
+import 'test_viewports.dart';
 import 'visual_smoke_test.dart' show initTestStorage;
 
 /// A CSV with two expenses and an income, in the documented format.
@@ -41,7 +48,12 @@ Expense _expense(
   required DateTime date,
   String description = 'Test',
   String? journeyId,
+  String? journeyStopId,
   String? paidByParticipantId,
+  PaymentMethod? paymentMethod,
+  String? locationId,
+  double? latitude,
+  double? longitude,
 }) {
   return Expense(
     amount: amount,
@@ -49,7 +61,27 @@ Expense _expense(
     description: description,
     date: date,
     journeyId: journeyId,
+    journeyStopId: journeyStopId,
     paidByParticipantId: paidByParticipantId,
+    paymentMethod: paymentMethod,
+    locationId: locationId,
+    latitude: latitude,
+    longitude: longitude,
+  );
+}
+
+Location _place({
+  String id = 'loc-home',
+  String name = 'Home',
+  double latitude = 27.7172,
+  double longitude = 85.3240,
+}) {
+  return Location(
+    id: id,
+    name: name,
+    latitude: latitude,
+    longitude: longitude,
+    description: '',
   );
 }
 
@@ -65,7 +97,19 @@ void main() {
 
   group('the CSV format is defined once', () {
     test('the header is the documented one', () {
-      expect(CsvDocument.header, 'date,description,amount,category,type');
+      expect(
+        CsvDocument.header,
+        'date,description,amount,category,type,time,payment,place,'
+        'latitude,longitude,journey_id,journey_stop_id,currency',
+      );
+      // The first five names and their order are the old file's contract.
+      expect(CsvDocument.header.split(',').take(5), [
+        'date',
+        'description',
+        'amount',
+        'category',
+        'type',
+      ]);
     });
 
     test('a quoted field containing a comma stays one column', () {
@@ -159,6 +203,29 @@ void main() {
       expect(rows.single.failure, contains('5'));
     });
 
+    test('a short row is rejected even UNDER a header', () {
+      // The header maps by name, so a 4-cell row would read `type` as empty and
+      // import as an Expense by default — a silent mislabel. Five required
+      // columns are required with or without a header.
+      final rows = CsvParser.parse(
+        '${CsvDocument.header}\n2026-03-04,Lunch,10.00,Food',
+      );
+      expect(rows.single.isValid, isFalse);
+      expect(rows.single.failure, contains('4'));
+    });
+
+    test('a five-cell row under the twelve-column header still imports', () {
+      // The optional columns are OPTIONAL: a row may stop after `type` and take
+      // the old-file defaults for time, payment, place and journey.
+      final rows = CsvParser.parse(
+        '${CsvDocument.header}\n2026-03-04,Lunch,10.00,Food,Income',
+      );
+      expect(rows.single.isValid, isTrue);
+      expect(rows.single.isExpense, isFalse);
+      expect(rows.single.date, DateTime(2026, 3, 4));
+      expect(rows.single.paymentMethod, isNull);
+    });
+
     test('the header row is recognised and not imported as data', () {
       final rows = CsvParser.parse(sampleCsv());
       expect(rows.map((r) => r.description), isNot(contains('description')));
@@ -208,11 +275,15 @@ void main() {
       expect(t.customCategoryName, isNull);
     });
 
-    test('an income row keeps its category string', () {
+    test('an income row maps its label back to the stored category id', () {
       final row = CsvParser.parse('2026-03-04,Payday,5000,Salary,Income')
           .single;
       final t = row.toTransaction() as Income;
-      expect(t.category, 'Salary');
+      // The file carries the NAME; an income row stores the id, and the export
+      // writes the name again. Verbatim "Salary" would resolve to Other on the
+      // very next read because metaForIncome compares ids.
+      expect(t.category, 'salary');
+      expect(t.effectiveCategoryName, 'Salary');
       expect(t.isIncome, isTrue);
     });
 
@@ -226,12 +297,37 @@ void main() {
   });
 
   group('duplicate detection', () {
-    test('the key is date + amount + description, and not the id', () {
-      final row = CsvParser.parse('2026-03-04,Lunch,10.00,Food,Expense').single;
-      // Fresh ids are generated on every import, so including one would make every
-      // row new every time and the check would never fire.
-      expect(row.dedupeKey, '2026-03-04|1000|lunch');
-    });
+    test(
+      'the key is date-time + amount + category + note + payment, no id',
+      () {
+        final row = CsvParser.parse('2026-03-04,Lunch,10.00,Food,Expense')
+            .single;
+        // Fresh ids are generated on every import, so including one would make every
+        // row new every time and the check would never fire. Time is midnight here
+        // because an old five-column row has no clock time.
+        expect(
+          row.dedupeKey,
+          '["2026-03-04T00:00",1000,"food","lunch",null,"expense","NPR"]',
+        );
+      },
+    );
+
+    test(
+      'payment and time change the key, as they are different purchases',
+      () {
+        final cash = CsvParser.parse(
+          '2026-03-04,Lunch,10.00,Food,Expense,12:30:00,cash',
+        ).single;
+        final online = CsvParser.parse(
+          '2026-03-04,Lunch,10.00,Food,Expense,12:30:00,online',
+        ).single;
+        final later = CsvParser.parse(
+          '2026-03-04,Lunch,10.00,Food,Expense,13:30:00,cash',
+        ).single;
+        expect(cash.dedupeKey, isNot(online.dedupeKey));
+        expect(cash.dedupeKey, isNot(later.dedupeKey));
+      },
+    );
 
     test('description case does not matter', () {
       final a = CsvParser.parse('2026-03-04,Lunch,10.00,Food,Expense').single;
@@ -518,6 +614,295 @@ void main() {
     });
   });
 
+  group('the extended columns round-trip', () {
+    test('an old five-column file imports with defaults', () {
+      final rows = CsvParser.parse(
+        'date,description,amount,category,type\n'
+        '2026-03-04,Lunch,10.00,Food,Expense\n'
+        '2026-03-04,Payday,5000,Salary,Income',
+      );
+      expect(rows, hasLength(2));
+      expect(rows.every((r) => r.isValid), isTrue);
+
+      final lunch = rows[0];
+      expect(
+        lunch.date,
+        DateTime(2026, 3, 4),
+        reason: 'time defaults to 00:00',
+      );
+      expect(lunch.paymentMethod, isNull, reason: 'no payment column');
+      expect(lunch.placeName, isNull);
+      expect(lunch.latitude, isNull);
+      expect(lunch.journeyId, isNull);
+
+      final converted = lunch.toTransaction()!;
+      expect(converted.paymentMethod, isNull);
+      expect(converted.locationId, isNull);
+      expect(converted.hasCoordinates, isFalse);
+      expect(converted.journeyId, isNull);
+    });
+
+    test('a header-less five-column file is read positionally', () {
+      final row = CsvParser.parse('2026-03-04,Lunch,10.00,Food,Expense').single;
+      expect(row.isValid, isTrue);
+      expect(row.date, DateTime(2026, 3, 4));
+      expect(row.paymentMethod, isNull);
+    });
+
+    test('a 12-hour time imports and exports back as 24-hour', () {
+      // A spreadsheet writes a time as `6:45 PM` by default. Reading only
+      // `HH:mm` rejected the whole row over one field; export still writes the
+      // documented `HH:mm:ss`, so the round trip holds.
+      final row = CsvParser.parse(
+        '${CsvDocument.header}\n'
+        '"2026-03-04","Dinner","20.00","Food","Expense","6:45 PM"',
+      ).single;
+      expect(row.isValid, isTrue);
+      expect(row.date, DateTime(2026, 3, 4, 18, 45));
+
+      final exported = CsvDocument.encodeRow(row.toTransaction()!);
+      expect(exported, contains('"18:45:00"'));
+    });
+
+    test('12 AM is midnight and 12 PM is noon', () {
+      DateTime at(String time) => CsvParser.parse(
+        '${CsvDocument.header}\n'
+        '"2026-03-04","Lunch","10.00","Food","Expense","$time"',
+      ).single.date!;
+
+      expect(at('12:00 AM'), DateTime(2026, 3, 4));
+      expect(at('12:00 PM'), DateTime(2026, 3, 4, 12));
+      expect(at('12:30 pm'), DateTime(2026, 3, 4, 12, 30));
+    });
+
+    test('a garbage time is still rejected', () {
+      final rows = CsvParser.parse(
+        '${CsvDocument.header}\n'
+        '"2026-03-04","Lunch","10.00","Food","Expense","quarter past six"',
+      );
+      expect(rows.single.isValid, isFalse);
+      expect(rows.single.failure, contains('time'));
+    });
+
+    test(
+      'an old file still dedupes against itself on a second import',
+      () async {
+        const old =
+            '2026-03-04,Lunch,10.00,Food,Expense\n'
+            '2026-03-04,Payday,5000,Salary,Income';
+        final first = CsvImportPlan.analyse(
+          text: old,
+          existing: const [],
+          fileName: 'old.csv',
+        );
+        final written = first.newRows
+            .map((r) => r.toTransaction()!)
+            .toList(growable: false);
+
+        final second = CsvImportPlan.analyse(
+          text: old,
+          existing: written,
+          fileName: 'old.csv',
+        );
+        expect(second.newRows, isEmpty);
+        expect(second.duplicates, hasLength(2));
+      },
+    );
+
+    test('every field of a mixed ledger survives export and import', () async {
+      final provider = TransactionProvider();
+      await provider.loadTransactionsForMonth(2026, 3);
+      final home = _place();
+      await provider.addTransaction(
+        _expense(
+          250.5,
+          ExpenseCategory.food,
+          date: DateTime(2026, 3, 4, 12, 30, 45),
+          description: 'Lunch, with Raj',
+          paymentMethod: PaymentMethod.cash,
+          locationId: home.id,
+          latitude: home.latitude,
+          longitude: home.longitude,
+        ),
+      );
+      await provider.addTransaction(
+        _expense(
+          900,
+          ExpenseCategory.travel,
+          date: DateTime(2026, 3, 5, 8, 5),
+          description: 'Taxi to airport',
+          paymentMethod: PaymentMethod.online,
+          journeyId: 'trip-1',
+          journeyStopId: 'stop-2',
+        ),
+      );
+      await provider.addTransaction(
+        Income(
+          amount: 5000,
+          category: 'salary',
+          description: 'Payday',
+          date: DateTime(2026, 3, 6, 18, 0, 10),
+          paymentMethod: PaymentMethod.online,
+          locationId: home.id,
+          latitude: home.latitude,
+          longitude: home.longitude,
+        ),
+      );
+
+      final csv = provider.exportCurrentMonthCsv(locations: [home]);
+      final parsed = CsvParser.parse(csv);
+      expect(parsed, hasLength(3));
+      expect(parsed.every((r) => r.isValid), isTrue);
+
+      final plan = CsvImportPlan.analyse(
+        text: csv,
+        existing: const [],
+        fileName: 'round-trip.csv',
+        locations: [home],
+      );
+      expect(plan.newRows, hasLength(3));
+      final restored = plan.newRows
+          .map((r) => r.toTransaction(placeLookup: plan.placesByName)!)
+          .toList(growable: false);
+
+      final lunch = restored.firstWhere(
+        (t) => t.description == 'Lunch, with Raj',
+      ) as Expense;
+      expect(lunch.amount, 250.5);
+      expect(lunch.isExpense, isTrue);
+      expect(lunch.category, ExpenseCategory.food);
+      expect(lunch.date, DateTime(2026, 3, 4, 12, 30, 45));
+      expect(lunch.paymentMethod, PaymentMethod.cash);
+      expect(lunch.locationId, home.id);
+      expect(lunch.latitude, home.latitude);
+      expect(lunch.longitude, home.longitude);
+      expect(lunch.journeyId, isNull);
+
+      final taxi = restored.firstWhere(
+        (t) => t.description == 'Taxi to airport',
+      ) as Expense;
+      expect(taxi.amount, 900);
+      expect(taxi.category, ExpenseCategory.travel);
+      expect(taxi.date, DateTime(2026, 3, 5, 8, 5));
+      expect(taxi.paymentMethod, PaymentMethod.online);
+      expect(taxi.journeyId, 'trip-1');
+      expect(taxi.journeyStopId, 'stop-2');
+      expect(taxi.hasCoordinates, isFalse);
+
+      final payday =
+          restored.firstWhere((t) => t.description == 'Payday') as Income;
+      expect(payday.amount, 5000);
+      expect(payday.category, 'salary');
+      expect(payday.effectiveCategoryName, 'Salary');
+      expect(payday.date, DateTime(2026, 3, 6, 18, 0, 10));
+      expect(payday.paymentMethod, PaymentMethod.online);
+      expect(payday.locationId, home.id);
+      expect(payday.hasCoordinates, isTrue);
+    });
+
+    test('a place matches by name, case-insensitively', () {
+      final home = _place(name: 'Home');
+      final plan = CsvImportPlan.analyse(
+        text:
+            '${CsvDocument.header}\n'
+            '"2026-03-04","Lunch","10.00","Food","Expense",'
+            '"12:30:00","cash","home","27.7172","85.324","",""',
+        existing: const [],
+        fileName: 'x.csv',
+        locations: [home],
+      );
+      final t =
+          plan.newRows.single.toTransaction(placeLookup: plan.placesByName)!
+              as Expense;
+      expect(t.locationId, home.id);
+      expect(t.paymentMethod, PaymentMethod.cash);
+      expect(t.date, DateTime(2026, 3, 4, 12, 30));
+    });
+
+    test('an unmatched place keeps its coordinates and creates no place', () {
+      final home = _place(name: 'Home');
+      final plan = CsvImportPlan.analyse(
+        text:
+            '${CsvDocument.header}\n'
+            '"2026-03-04","Coffee","80.00","Food","Expense",'
+            '"09:00:00","online","Cafe","27.7000","85.3000","",""',
+        existing: const [],
+        fileName: 'x.csv',
+        locations: [home],
+      );
+      final t =
+          plan.newRows.single.toTransaction(placeLookup: plan.placesByName)!
+              as Expense;
+      expect(t.locationId, isNull);
+      expect(t.latitude, 27.7);
+      expect(t.longitude, 85.3);
+      expect(t.hasCoordinates, isTrue);
+    });
+
+    test(
+      'export, delete two rows, import restores them with no duplicates',
+      () async {
+        final provider = TransactionProvider();
+        await provider.loadTransactionsForMonth(2026, 3);
+        await provider.addTransaction(
+          _expense(
+            100,
+            ExpenseCategory.food,
+            date: DateTime(2026, 3, 4, 9, 0),
+            description: 'One',
+            paymentMethod: PaymentMethod.cash,
+          ),
+        );
+        await provider.addTransaction(
+          _expense(
+            200,
+            ExpenseCategory.travel,
+            date: DateTime(2026, 3, 5, 10, 30),
+            description: 'Two',
+            paymentMethod: PaymentMethod.online,
+          ),
+        );
+        await provider.addTransaction(
+          Income(
+            amount: 300,
+            category: 'salary',
+            description: 'Three',
+            date: DateTime(2026, 3, 6, 11, 45),
+          ),
+        );
+
+        final expensesBefore = provider.totalExpenses;
+        final incomeBefore = provider.totalIncome;
+        final csv = provider.exportCurrentMonthCsv();
+
+        // Delete two of the three. The remaining one is the row a re-import has to
+        // recognise as already present.
+        final ids = provider.transactions.map((t) => t.id).take(2).toList();
+        for (final id in ids) {
+          await provider.moveToTrash(id);
+        }
+        expect(provider.transactions, hasLength(1));
+
+        final existing = await provider.existingLedgerForImport();
+        final plan = CsvImportPlan.analyse(
+          text: csv,
+          existing: existing,
+          fileName: 'round-trip.csv',
+        );
+        expect(plan.duplicates, hasLength(1));
+        expect(plan.newRows, hasLength(2));
+
+        await provider.addTransactionsInBulk(
+          plan.newRows.map((r) => r.toTransaction()!).toList(),
+        );
+
+        expect(provider.transactions, hasLength(3));
+        expect(provider.totalExpenses, expensesBefore);
+        expect(provider.totalIncome, incomeBefore);
+      },
+    );
+  });
+
   group('import is add-only', () {
     test('a duplicate changes nothing', () async {
       final provider = TransactionProvider();
@@ -676,6 +1061,69 @@ void main() {
       for (final t in provider.transactions) {
         expect(t.journeyId, isNull);
       }
+    });
+  });
+
+  group('the import preview shows the count, the rows and nothing extra', () {
+    testWidgets('no explanation, no repeated state, app dates', (tester) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+
+      final transactions = (await tester.runAsync(() async {
+        final p = TransactionProvider();
+        await p.initialize();
+        return p;
+      }))!;
+      final settings = (await tester.runAsync(() async {
+        final s = SettingsProvider();
+        await s.load();
+        return s;
+      }))!;
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<TransactionProvider>.value(
+              value: transactions,
+            ),
+            ChangeNotifierProvider<LocationProvider>(
+              create: (_) => LocationProvider(),
+            ),
+            ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: CsvImportSheet(text: sampleCsv(), fileName: 'batch.csv'),
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      // The paragraph is gone: the preview is a control, not an explanation.
+      expect(
+        find.textContaining('Nothing already on this phone'),
+        findsNothing,
+      );
+      expect(find.textContaining('Identical rows are skipped'), findsNothing);
+
+      // The count, the checkboxes and the action all survive.
+      expect(find.byKey(const ValueKey('csv-import-summary')), findsOneWidget);
+      expect(find.text('3 to import.'), findsOneWidget);
+      expect(find.byType(CheckboxListTile), findsNWidgets(3));
+      expect(find.byKey(const ValueKey('csv-import-confirm')), findsOneWidget);
+
+      // Each valid row says "Will import" ONCE, in its meta line. A trailing
+      // label on the right repeated it on every row.
+      expect(find.text('Will import'), findsNothing);
+      expect(find.textContaining('Will import'), findsNWidgets(3));
+
+      // Dates read like every other date in the app.
+      expect(find.textContaining('Mar 4, 2026'), findsNWidgets(3));
+      expect(find.textContaining('3/4/2026'), findsNothing);
+      expect(tester.takeException(), isNull);
     });
   });
 }

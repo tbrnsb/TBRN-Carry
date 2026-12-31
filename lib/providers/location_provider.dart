@@ -1,7 +1,7 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
-import 'package:daily_companion/services/notification_service.dart';
 import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:geolocator/geolocator.dart';
@@ -45,20 +45,126 @@ class LocationProvider extends ChangeNotifier {
   LocationStatus _status = LocationStatus.unknown;
   String? _currentLocationId; // ID of location user is currently in
 
-  List<Location> get locations => _locations;
+  /// Whether the up-front explanation has been shown on this screen's action.
+  ///
+  /// One provider lives for one app session, so a plain field is the session
+  /// scope the primer is meant to have: "Not now" is remembered until the app
+  /// restarts, and a fresh launch explains itself again.
+  bool _locationPrimerShown = false;
+
+  bool get locationPrimerShown => _locationPrimerShown;
+
+  /// Marks the primer shown BEFORE the dialog opens, so a second tap while it
+  /// is up cannot stack a second copy.
+  void markLocationPrimerShown() => _locationPrimerShown = true;
+
+  /// The live follow started by [startWatchingPosition], and the one thing
+  /// that decides whether a second start is a bug or a no-op.
+  StreamSubscription<Position>? _positionSub;
+
+  /// Whether the caller still wants a running watch.
+  ///
+  /// `startWatchingPosition` yields on the way to subscribing (the permission
+  /// read in production), and `_positionSub` stays null the whole time — so
+  /// `stopWatchingPosition` during that window used to find nothing to cancel,
+  /// and then the pending start went ahead and subscribed with no owner: a
+  /// GPS listening for the rest of the session while the UI claims refreshes
+  /// only run while the screen is open. The intent flag is checked after the
+  /// yield, so a stop that happened during it ends the start, not just the
+  /// subscription that does not exist yet.
+  bool _wantWatch = false;
+
+  /// How far the user has to move before a streamed fix is accepted.
+  ///
+  /// THE SAME NUMBER as the OS-side `distanceFilter`, checked here as well and
+  /// on purpose: that filter is a hint the platform may honour or drop, while
+  /// the rule the screen actually makes — distances do not re-measure until
+  /// you have moved 50 m — is this code's to keep. It is what stops a bus
+  /// journey from redrawing every row twice a second.
+  static const double moveMetersToUpdate = 50;
+
+  /// A fix older than this is no longer presented as current.
+  ///
+  /// Five minutes, not "any age": a fix from a minute ago is still the right
+  /// answer to "where am I", and calling it stale would make the label noise.
+  /// Past this, the honest thing is to say the number is old and offer the
+  /// refresh, because the distance under it may be measuring a position the
+  /// user has left.
+  static const Duration staleFixAge = Duration(minutes: 5);
+
+  /// Below this accuracy a distance is written as approximate.
+  ///
+  /// A hundred metres is the point where "49.3 km" starts implying a precision
+  /// the fix cannot support: on a 150 m fix the tenth of a kilometre is
+  /// rounding noise dressed up as information.
+  static const double poorAccuracyMeters = 100;
+
+  /// Replaces the GPS with a stream the test supplies.
+  ///
+  /// The seam the movement tests need: a unit test cannot stand on a street
+  /// corner, and mocking the geolocator platform channel would prove nothing
+  /// about the filter this provider is meant to apply. Set it and
+  /// [startWatchingPosition] follows that stream instead of the device's —
+  /// including skipping the permission read, which no test machine can answer.
+  /// Never set by the app.
+  @visibleForTesting
+  Stream<Position> Function()? debugPositionStreamOverride;
+
+  /// Test gate standing in for the await between starting a watch and
+  /// subscribing (in production, the permission read), so that window —
+  /// where a stop must still prevent the start — can be reached from a
+  /// test. The stream seam cannot reproduce it: an overridden stream skips
+  /// the yield entirely. Never set by the app.
+  @visibleForTesting
+  Future<void>? debugWatchStartBarrier;
+
+  /// Stands in for the phone's answer about its location state, so the
+  /// screens that branch their copy and their Settings route on
+  /// [status] can be driven through answers no test machine can produce
+  /// (a device-side service toggle, a permission denied forever).
+  /// Never set by the app.
+  @visibleForTesting
+  void debugSetStatus(LocationStatus status) {
+    _status = status;
+    notifyListeners();
+  }
+
+  /// Only the live places. Archived rows stay in [_locations] so a transaction
+  /// at one can still resolve its name, but they are hidden from every list,
+  /// map, arrival check and place picker.
+  List<Location> get locations =>
+      _locations.where((location) => !location.isArchived).toList();
+
+  /// The archived places, newest archive first.
+  List<Location> get archivedLocations {
+    final archived = _locations
+        .where((location) => location.isArchived)
+        .toList();
+    archived.sort((a, b) {
+      final aAt = a.archivedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final bAt = b.archivedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      return bAt.compareTo(aAt);
+    });
+    return archived;
+  }
 
   // Get places linked to a journey
   List<Location> getLocationsForJourney(String journeyId) {
-    return _locations.where((l) => l.journeyId == journeyId).toList();
+    return locations.where((l) => l.journeyId == journeyId).toList();
   }
 
   /// Find saved checkpoints whose radius contains the given coordinates.
   List<Location> checkpointsAt(double latitude, double longitude) {
-    return _locations
+    return locations
         .where((l) => l.isWithinGeofence(latitude, longitude))
         .toList();
   }
 
+  /// Find a place by id, ARCHIVED INCLUDED.
+  ///
+  /// Deliberately searches every row: an old transaction at a place the user
+  /// later archived must still name it. The list getter is what hides archived
+  /// places; resolution by id is not.
   Location? getLocationById(String id) {
     for (final l in _locations) {
       if (l.id == id) return l;
@@ -75,6 +181,28 @@ class LocationProvider extends ChangeNotifier {
   /// recovery action off this rather than off [error].
   LocationStatus get status => _status;
 
+  /// When the fix on screen was taken, or null when there is no fix.
+  ///
+  /// The fix's own timestamp, so a cached fix from an hour ago reads as an
+  /// hour old rather than as the moment the app happened to pick it up. Every
+  /// age and staleness label on screen is computed from this.
+  DateTime? get fixAt => _currentPosition?.timestamp;
+
+  /// Whether [fixAt] is too old to present as current. See [staleFixAge].
+  ///
+  /// Reads the app clock, not the wall clock directly: in production the
+  /// answer is the same, and under a test the fake async zone moves the app
+  /// clock with `tester.pump`, so a standing user's fix can age to stale in
+  /// the same way real minutes do.
+  bool get isFixStale {
+    final at = fixAt;
+    if (at == null) return false;
+    return clock.now().difference(at) > staleFixAge;
+  }
+
+  /// Whether [startWatchingPosition] currently holds a subscription.
+  bool get isWatchingPosition => _positionSub != null;
+
   /// True when the only fix is in system Settings, so the app must not offer a
   /// retry that cannot work.
   bool get needsSystemSettings =>
@@ -82,24 +210,27 @@ class LocationProvider extends ChangeNotifier {
       _status == LocationStatus.serviceDisabled;
 
   String? getGeofenceAlertForJourney(Journey? activeJourney) {
-    if (activeJourney == null) return null;
+    if (activeJourney == null || !activeJourney.isRunning) return null;
     final targetName = activeJourney.destination.trim();
     if (targetName.isEmpty) return null;
 
-    final targetLocation = _locations.firstWhere(
+    final targetLocation = locations.firstWhere(
       (location) =>
-          location.name.toLowerCase() == targetName.toLowerCase() ||
-          targetName.toLowerCase().contains(location.name.toLowerCase()),
+          location.name.trim().toLowerCase() == targetName.toLowerCase(),
       orElse: () =>
           Location(name: '', latitude: 0, longitude: 0, description: ''),
     );
 
     if (targetLocation.name.isEmpty) {
-      return 'Saved place alert is ready for ${activeJourney.destination}. Add a matching location to enable geofence reminders.';
+      // No jargon: the reader does not know the word "geofence", and the
+      // sentence should ask for the one thing that fixes it.
+      return 'Add a place named ${activeJourney.destination} to get an '
+          'arrival reminder.';
     }
 
     if (_currentPosition == null) {
-      return 'Location access is unavailable, but ${targetLocation.name} is ready to trigger a geofence reminder when GPS is available.';
+      return '${targetLocation.name} is set to remind you on arrival, but '
+          'location is off right now.';
     }
 
     final distance = targetLocation.calculateDistance(
@@ -108,11 +239,13 @@ class LocationProvider extends ChangeNotifier {
     );
 
     if (distance <= targetLocation.radiusMeters) {
-      return 'Geofence triggered: you are at ${targetLocation.name}. Final travel checklist check is due.';
+      return 'You are at ${targetLocation.name}. Final travel checklist '
+          'check is due.';
     }
 
     if (distance <= targetLocation.radiusMeters * 2.5) {
-      return 'Approaching ${targetLocation.name}. Check your route and essentials before arrival.';
+      return 'Approaching ${targetLocation.name}. Check your route and '
+          'essentials before arrival.';
     }
 
     return null;
@@ -135,6 +268,56 @@ class LocationProvider extends ChangeNotifier {
   /// asking for the geofence check.
   Future<void> initialize() async {
     await loadLocations();
+  }
+
+  /// The fix the Places screen takes when it opens, and the one it takes on
+  /// pull-to-refresh and on returning to the foreground.
+  ///
+  /// IT NEVER PROMPTS, and that is the whole reason it exists separately from
+  /// [updateCurrentPosition]. Opening a screen is not a question, so a
+  /// permission dialog arriving because somebody navigated to Places is the
+  /// app asking for something before it has said anything. The sequence is
+  /// instead:
+  ///
+  /// 1. read the permission that is already there — checking never asks;
+  /// 2. take [Geolocator.getLastKnownPosition] for an immediate fix, so the
+  ///    distances have a number to show instead of a spinner;
+  /// 3. only then, because the permission is GRANTED, ask for a live fix.
+  ///
+  /// A phone that has said no is left alone: the status is set, the screen
+  /// shows "Enable location", and the prompt — if there can still be one —
+  /// happens on that tap.
+  Future<void> fastRefresh() async {
+    if (kIsWeb) {
+      _currentPosition = null;
+      _currentLocationId = null;
+      _status = LocationStatus.serviceDisabled;
+      notifyListeners();
+      return;
+    }
+
+    try {
+      final permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        _setPermissionStatus(permission);
+        return;
+      }
+
+      final cached = await Geolocator.getLastKnownPosition();
+      if (cached != null) {
+        _applyFix(cached);
+        notifyListeners();
+      }
+
+      // The permission is granted, so this cannot ask for it.
+      await updateCurrentPosition();
+    } catch (e) {
+      // A phone that will not answer — no GPS hardware, a broken plugin, a
+      // machine with nothing to ask — must leave the screen drawing what it
+      // has rather than throwing on the way in. The status stays as it is and
+      // the screen's own message and action carry it from there.
+    }
   }
 
   // Load all locations from database
@@ -187,33 +370,21 @@ class LocationProvider extends ChangeNotifier {
         permission = await Geolocator.requestPermission();
       }
 
-      if (permission == LocationPermission.deniedForever) {
-        _error =
-            'Location permission was permanently denied. Enable it in '
-            'Settings → Apps → Daily Companion → Permissions.';
-        _status = LocationStatus.permissionDeniedForever;
-        notifyListeners();
-        return;
-      }
-
-      if (permission == LocationPermission.denied) {
-        _error = 'Location permission was denied.';
-        _status = LocationStatus.permissionDenied;
-        notifyListeners();
+      if (permission == LocationPermission.deniedForever ||
+          permission == LocationPermission.denied) {
+        _setPermissionStatus(permission);
         return;
       }
 
       // A high-accuracy read can take a while on a cold GPS indoors, so give
       // it a bounded wait and report a distinct "no fix" rather than an opaque
       // failure. `high` accuracy is wanted for geofence arrival checks.
-      _currentPosition = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
-        timeLimit: const Duration(seconds: 20),
+      _applyFix(
+        await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.high,
+          timeLimit: const Duration(seconds: 20),
+        ),
       );
-
-      _status = LocationStatus.ready;
-      _updateCurrentLocation();
-      await _checkArrivals();
       notifyListeners();
     } on TimeoutException {
       // No fix in time. This is a real, common case and deserves its own
@@ -228,12 +399,65 @@ class LocationProvider extends ChangeNotifier {
     }
   }
 
+  /// Asks for location permission from a user action.
+  ///
+  /// The ONE prompt in the app, kept here so `location_permission_test` can
+  /// still assert there is exactly one. Callers that need a fix for a feature
+  /// (recording a journey's path) call this first and only start when it
+  /// returns true.
+  Future<bool> requestPermission() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) return false;
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      return permission == LocationPermission.whileInUse ||
+          permission == LocationPermission.always;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Records a permission answer without asking anything.
+  ///
+  /// Shared by [fastRefresh], which must never prompt, and
+  /// [updateCurrentPosition], which reports after it has. Both write the same
+  /// two strings so the screen says one thing about a denial whichever route
+  /// found it.
+  void _setPermissionStatus(LocationPermission permission) {
+    if (permission == LocationPermission.deniedForever) {
+      _error =
+          'Location permission was permanently denied. Enable it in '
+          'Settings, then Apps, then TBRN Carry, then Permissions.';
+      _status = LocationStatus.permissionDeniedForever;
+    } else {
+      _error = 'Location permission was denied.';
+      _status = LocationStatus.permissionDenied;
+    }
+    notifyListeners();
+  }
+
+  /// Puts a fix in and everything that follows from having one: the status
+  /// and which saved place the user is standing inside.
+  ///
+  /// One place, because those used to be written out together in a single
+  /// method and now have three call sites — a live fix, a cached one, and a
+  /// streamed one — and a fix that updates the position but leaves the state
+  /// around it behind is a screen that says one thing about another fix.
+  void _applyFix(Position position) {
+    _currentPosition = position;
+    _status = LocationStatus.ready;
+    _error = null;
+    _updateCurrentLocation();
+  }
+
   // Check if user is within any geofenced area
   void _updateCurrentLocation() {
     if (_currentPosition == null) return;
 
     _currentLocationId = null;
-    for (var location in _locations) {
+    for (var location in locations) {
       if (location.isWithinGeofence(
         _currentPosition!.latitude,
         _currentPosition!.longitude,
@@ -244,26 +468,8 @@ class LocationProvider extends ChangeNotifier {
     }
   }
 
-  /// Places already announced for the current visit.
-  ///
-  /// Without this, standing at a place fires the notification on every position
-  /// update -- which is every few seconds while the app is open, so "you have
-  /// arrived" would repeat until the user turned the phone off.
-  final Set<String> _arrived = {};
-
-  /// How close counts as arriving.
-  ///
-  /// WIDER THAN THE GEOFENCE ON PURPOSE. A place's own radius is the question
-  /// "am I inside this place", which is right for the cluster prompts and wrong
-  /// for arrival: at a 200m radius you are flagged as having arrived several
-  /// streets away, and the user is told they are somewhere they plainly are not.
-  static const double arrivalRadiusMeters = 1000;
-
-  /// Whether to announce arrival at [location] right now, and whether the user
-  /// is inside it at all.
-  ///
-  /// Split out from the loop so the rules are testable without a position fix,
-  /// which a unit test cannot produce and should not try to.
+  /// Applies a saved place’s radius and mute setting to an active destination.
+  /// Reading a GPS fix in Places never publishes an arrival.
   static ArrivalDecision shouldAnnounceArrival({
     required Location location,
     required double latitude,
@@ -274,8 +480,10 @@ class LocationProvider extends ChangeNotifier {
       return const ArrivalDecision(inside: false, announce: false);
     }
 
-    final distance = location.calculateDistance(latitude, longitude);
-    final inside = distance <= arrivalRadiusMeters;
+    // The place's own notify distance, NOT a fixed city-block radius. The
+    // field the user edits sat unused while alerts fired at 1 km, which is why
+    // changing it appeared to do nothing.
+    final inside = location.isWithinGeofence(latitude, longitude);
 
     // Re-arm only on leaving, so approaching again announces again. Clearing on
     // arrival alone would silence every place the user visits twice.
@@ -283,49 +491,6 @@ class LocationProvider extends ChangeNotifier {
       inside: inside,
       announce: inside && !alreadyAnnounced,
     );
-  }
-
-  /// Notifies once per approach to any place that asked to be notified about.
-  ///
-  /// SCOPE, STATED PLAINLY: this runs when a position is read, which the app
-  /// does while it is open and the user has asked for a fix. It is NOT a
-  /// background geofence and does not claim to be -- firing on arrival with the
-  /// app killed needs a foreground service and its own permission prompt, which
-  /// is a much larger thing to put in someone's pocket without asking. What this
-  /// does is honest: it tells you when you have arrived while you are using the
-  /// app to record where you are, which is the moment you most want to be told.
-  ///
-  /// A place can opt out individually. See [Location.notificationsEnabled].
-  Future<void> _checkArrivals() async {
-    final position = _currentPosition;
-    if (position == null || _locations.isEmpty) return;
-
-    for (final location in _locations) {
-      // The DECISION is a pure function so it can be tested without a GPS fix,
-      // which is the only way to test it at all -- a real position cannot be
-      // supplied in a unit test, and the logic that matters (who is eligible,
-      // who has already been told) is exactly the part that never needs one.
-      final announce = shouldAnnounceArrival(
-        location: location,
-        latitude: position.latitude,
-        longitude: position.longitude,
-        alreadyAnnounced: _arrived.contains(location.id),
-      );
-      if (!announce.inside) {
-        _arrived.remove(location.id);
-        continue;
-      }
-      if (!announce.announce) continue;
-      _arrived.add(location.id);
-
-      await NotificationService.showTripReminder(
-        title: 'You have arrived at ${location.name}',
-        body: location.journeyId != null
-            ? 'Journey reached. Check what you packed, and confirm you are ready '
-                  'to head back.'
-            : 'Check anything you meant to do here.',
-      );
-    }
   }
 
   /// Silences the arrival notification for one place.
@@ -342,33 +507,38 @@ class LocationProvider extends ChangeNotifier {
       return;
     }
     await updateLocation(location.copyWith(notificationsEnabled: enabled));
-    // Re-arm so switching it back on does not wait for the user to walk out
-    // and back in before the next arrival can be announced.
-    if (enabled) {
-      _arrived.remove(locationId);
-    } else {
-      _arrived.add(locationId);
-    }
   }
 
-  /// Reset by an explicit test hook, never by the app.
+  /// Puts a fix in by hand.
+  ///
+  /// For tests that need "the user is standing here" without mocking the whole
+  /// geolocator platform channel: distance formatting and refresh behaviour are
+  /// what is under test, not the GPS.
   @visibleForTesting
-  void forgetArrivals() => _arrived.clear();
+  void debugSetCurrentPosition(Position? position) {
+    // The age and staleness labels read `fixAt`, which is the position's OWN
+    // timestamp — so a fixture dated two days back reads as two days old here,
+    // and the staleness rule is testable rather than always "just now".
+    _currentPosition = position;
+    notifyListeners();
+  }
 
-  // Add new location bookmark
-  Future<void> addLocation(Location location) async {
+  /// Report this write independently of any concurrent GPS errors.
+  Future<bool> addLocation(Location location) async {
     try {
       await _storageService.addLocation(location);
       _locations.add(location);
       notifyListeners();
+      return true;
     } catch (e) {
       _error = 'Failed to add location: $e';
       notifyListeners();
+      return false;
     }
   }
 
   // Update location bookmark
-  Future<void> updateLocation(Location location) async {
+  Future<bool> updateLocation(Location location) async {
     try {
       await _storageService.updateLocation(location);
       final index = _locations.indexWhere((l) => l.id == location.id);
@@ -376,9 +546,11 @@ class LocationProvider extends ChangeNotifier {
         _locations[index] = location;
         notifyListeners();
       }
+      return true;
     } catch (e) {
       _error = 'Failed to update location: $e';
       notifyListeners();
+      return false;
     }
   }
 
@@ -391,6 +563,46 @@ class LocationProvider extends ChangeNotifier {
     } catch (e) {
       _error = 'Failed to delete location: $e';
       notifyListeners();
+    }
+  }
+
+  /// Hides [id] from every live place surface without deleting it.
+  ///
+  /// Not a delete: the row stays on disk and on the Archived screen, where it
+  /// can be restored in one tap. Removed from [_locations] only by the getter,
+  /// so [getLocationById] can still name it for an old transaction.
+  Future<bool> archiveLocation(String id) async {
+    final index = _locations.indexWhere((l) => l.id == id);
+    if (index == -1 || _locations[index].isArchived) return false;
+
+    try {
+      final archived = _locations[index].copyWith(archivedAt: DateTime.now());
+      await _storageService.updateLocation(archived);
+      _locations[index] = archived;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _error = 'Failed to archive place: $e';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Puts [id] back into the live Places list.
+  Future<bool> unarchiveLocation(String id) async {
+    final index = _locations.indexWhere((l) => l.id == id);
+    if (index == -1 || !_locations[index].isArchived) return false;
+
+    try {
+      final live = _locations[index].copyWith(clearArchivedAt: true);
+      await _storageService.updateLocation(live);
+      _locations[index] = live;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _error = 'Failed to restore place: $e';
+      notifyListeners();
+      return false;
     }
   }
 
@@ -476,18 +688,162 @@ class LocationProvider extends ChangeNotifier {
     );
   }
 
-  // Watch location changes (continuous monitoring)
-  Stream<Position> watchPosition() {
-    if (kIsWeb) {
-      return const Stream.empty();
+  // WATCHING LOCATION, owned by the one screen that asked for it.
+  //
+  // GONE as a bare `watchPosition()`: it returned a stream nobody listened to,
+  // at a 10 m filter, and "exists but is never used" is exactly how a distance
+  // goes stale. What replaced it is `startWatchingPosition` /
+  // `stopWatchingPosition`, which own the subscription so it can be cancelled
+  // when the screen goes.
+
+  /// Follows movement for as long as the caller keeps it — the Places screen,
+  /// and nothing else.
+  ///
+  /// NOT BACKGROUND TRACKING, and the UI says so: this is a visible-lifetime
+  /// subscription with `distanceFilter: 50`, which means the OS may send an
+  /// update every 50 m while the screen is up. With the screen gone the
+  /// subscription is cancelled in `dispose`. Firing arrival alerts with the app
+  /// killed would need a foreground service and its own permission, which is a
+  /// much larger thing to put in someone's pocket without asking.
+  ///
+  /// It NEVER prompts. Following is only for a phone that has already said yes,
+  /// so a denial sets the status — and the screen's "Enable location" action
+  /// that goes with it — rather than opening a dialog. A second call while one
+  /// is running is a no-op: two subscriptions would each apply every update
+  /// once, and cancelling one would leak the other for the rest of the session.
+  Future<void> startWatchingPosition() async {
+    _wantWatch = true;
+    if (_positionSub != null) return;
+
+    var source = debugPositionStreamOverride;
+    if (source == null) {
+      if (kIsWeb) return;
+      try {
+        final permission = await Geolocator.checkPermission();
+        if (permission == LocationPermission.denied ||
+            permission == LocationPermission.deniedForever) {
+          _setPermissionStatus(permission);
+          return;
+        }
+      } catch (e) {
+        // The phone would not say. There is nothing to subscribe to, and
+        // finding that out is not worth an error on a screen that is already
+        // drawing.
+        return;
+      }
+      source = _devicePositionStream;
     }
 
+    // The stand-in yield, for tests: the permission await above is the very
+    // window a dispose can land in.
+    final barrier = debugWatchStartBarrier;
+    if (barrier != null) await barrier;
+
+    // A stop that ran inside the window above must not only have cancelled
+    // nothing — it must also stop THIS start. Subscribing now would install
+    // a stream with no owner for the rest of the session, behind a UI that
+    // promises otherwise.
+    if (!_wantWatch || _positionSub != null) return;
+
+    try {
+      late final StreamSubscription<Position> sub;
+      sub = source().listen(
+        _onStreamPosition,
+        onError: _onStreamError,
+        // The platform closing the stream must not leave `isWatchingPosition`
+        // claiming a subscription that is already gone, which would block the
+        // next start for the rest of the session.
+        onDone: () {
+          if (identical(_positionSub, sub)) _positionSub = null;
+        },
+      );
+      _positionSub = sub;
+    } catch (e) {
+      // Same rule as opening the screen: a stream that will not open leaves
+      // the state as it is.
+    }
+  }
+
+  /// Android caches one stream for all Geolocator callers. Use the trip's
+  /// Dart feed so this tab never holds the foreground service open.
+  void followJourney(Stream<Position> positions) {
+    _wantWatch = false;
+    _positionSub ??= positions.listen(
+      _onStreamPosition,
+      onError: _onStreamError,
+    );
+  }
+
+  /// Stops following. Safe to call when nothing is running, and it is what the
+  /// screen's `dispose` calls so a closed screen never holds a GPS. A start
+  /// still waiting to subscribe hears the stop here and gives up instead.
+  Future<void> stopWatchingPosition() async {
+    _wantWatch = false;
+    final sub = _positionSub;
+    _positionSub = null;
+    await sub?.cancel();
+  }
+
+  /// A notifier disposed while watching must not leave the GPS alive behind
+  /// it. No current caller does this — the screen stops first — but the
+  /// notifier owns the subscription, so its end owns the socket too.
+  @override
+  void dispose() {
+    _positionSub?.cancel();
+    super.dispose();
+  }
+
+  /// The device's own stream, at the settings the screen promises.
+  Stream<Position> _devicePositionStream() {
     return Geolocator.getPositionStream(
       locationSettings: const LocationSettings(
         accuracy: LocationAccuracy.high,
-        distanceFilter: 10, // Update every 10 meters
+        distanceFilter: 50, // metres, matching [moveMetersToUpdate]
       ),
     );
+  }
+
+  /// Accepts [position] only when the user has actually moved.
+  ///
+  /// The first fix is always accepted — there is nothing to be far from — and
+  /// every one after it has to clear [moveMetersToUpdate] from the fix already
+  /// on screen. Under that, the update is dropped: the distances would recompute
+  /// to the same value, and the row of numbers the user is reading would jitter
+  /// for no answer it did not already have.
+  void _onStreamPosition(Position position) {
+    final previous = _currentPosition;
+    if (previous != null) {
+      final moved = Geolocator.distanceBetween(
+        previous.latitude,
+        previous.longitude,
+        position.latitude,
+        position.longitude,
+      );
+      if (moved < moveMetersToUpdate) return;
+    }
+
+    _applyFix(position);
+    notifyListeners();
+  }
+
+  /// A refusal from the stream, reported as a state rather than thrown.
+  ///
+  /// Two cases are worth telling the user about, because each has an action:
+  /// a permission that was withdrawn needs "Enable location", and a phone with
+  /// its location toggle off needs Settings. Everything else — a channel that
+  /// closed, a timeout on a cold GPS — is left alone: this stream is
+  /// supplementary, and an error in it must not erase a fix the user already
+  /// has.
+  void _onStreamError(Object error) {
+    if (error is PermissionDeniedException) {
+      _setPermissionStatus(LocationPermission.denied);
+      return;
+    }
+    if (error is LocationServiceDisabledException) {
+      _error = 'Location services are turned off on this phone.';
+      _status = LocationStatus.serviceDisabled;
+      notifyListeners();
+    }
   }
 }
 

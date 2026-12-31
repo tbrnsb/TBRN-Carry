@@ -82,10 +82,81 @@ session-ses_*.md
 # the app can never be updated again, so back the file up somewhere safe.
 *.jks
 *.keystore
+key.properties
 android/key.properties
+
+# APKs and bundles are distributed as release assets, not committed.
+*.apk
+*.aab
 
 # Tooling captures (screenshots taken while driving an emulator/device)
 .captures/
 
 # Orchestrator session state (not app source)
 .orchestrator/
+
+# Golden-test failure artifacts (diff/mask/test images from a failing run)
+/test/failures/
+
+# Private working documents. These stay in the private repo and never enter the
+# public release tree.
+DEVICE_TESTS_*.md
+FIXES_*.md
+FUNCTION_TESTS_*.md
+JOURNEYS_REDESIGN.md
+LOGIC_QUESTIONS.md
+MASTERCLASS_PROMPT.md
+PLAN.md
+RELEASE_PLAN.md
+TECHNOLOGY_USED.md
+final-report.md
+results-*.md
+APP_REPORT.md
+UI_FIXES*.md
+FULL_APP_AUDIT.md
+RELEASING.md
+design_previews/
+
+*.idsig
+
+
+# Private development material, not part of the public repository
+/.impeccable/
+/.superpowers/
+/builds/
+/design_previews/
+/screenshots/
+/docs/history/
+/docs/polish/
+/docs/superpowers/
+/docs/v2-verification/
+/docs/screens/
+/docs/readme/*
+!/docs/readme/flying-lap.png
+!/docs/readme/lotus-pond.png
+!/docs/readme/flying-lap-preview.png
+!/docs/readme/race.png
+!/docs/readme/apex.png
+/docs/*.pdf
+/docs/design-*.md
+/docs/android-*.md
+/docs/journey-recovery-audit.md
+/docs/FOUR-EDITIONS.md
+/docs/architecture.html
+/docs/journey-ended-android15.png
+/docs/themes.png
+/DESIGN.md
+/PRODUCT.md
+/TODO.md
+/AGENT_PROMPT*.md
+/TBRN_BUILD_PROMPT.md
+/UI_INSTRUCTIONS.md
+/fixed by Codex.md
+/further improved by Codex.md
+/further improving v2*.md
+/TBRN-Widgets-*.html
+/all_screens_now-*.png
+/dist/
+/SPACE/
+/outputs/
+/var/

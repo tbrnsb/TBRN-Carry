@@ -582,6 +582,114 @@ void main() {
     });
   });
 
+  group('balances after paid transfers', () {
+    // A two-person trip: You fronted 300 and Sita nothing. Each owes 150, so
+    // one transfer of 150 clears it and the nets are +150 / -150.
+    final twoPerson = settlementFor([
+      _p('you', 'You', 300),
+      _p('sita', 'Sita', 0),
+    ]);
+    final twoPersonKey = twoPerson.transfers.single.key;
+
+    test('one paid transfer squares the payer and the payee', () {
+      final after = twoPerson.balancesAfterPaid({twoPersonKey});
+
+      expect(after.map((b) => b.name).toList(), ['You', 'Sita']);
+      expect(after.map((b) => b.netInPaise).toList(), [0, 0]);
+      expect(after.every((b) => b.isSquare), isTrue);
+      // The original input is untouched: the summary still knows what the trip
+      // cost and what was paid.
+      expect(twoPerson.balanceFor('you')!.netInPaise, 15000);
+    });
+
+    test('only the paid transfer moves; the rest keep the original net', () {
+      final working = settlementFor([
+        _p('a', 'You', 5500),
+        _p('b', 'Raj', 5400),
+        _p('c', 'Sita', 3000),
+      ]);
+      final paid = working.transfers.first.key;
+
+      final after = working.balancesAfterPaid({paid});
+
+      // The payer was a debtor of exactly that amount and is now square; the
+      // payee was a creditor of it and is now square; nobody else moved.
+      final expected = {
+        for (final balance in working.balances) balance.id: balance.netInPaise,
+      };
+      final transfer = working.transfers.first;
+      expected[transfer.fromId] =
+          expected[transfer.fromId]! + transfer.amountInPaise;
+      expected[transfer.toId] =
+          expected[transfer.toId]! - transfer.amountInPaise;
+
+      expect({for (final b in after) b.id: b.netInPaise}, expected);
+    });
+
+    test('every transfer paid squares every balance', () {
+      final working = settlementFor([
+        _p('a', 'You', 5500),
+        _p('b', 'Raj', 5400),
+        _p('c', 'Sita', 3000),
+      ]);
+      final allKeys = working.transfers.map((t) => t.key).toSet();
+
+      final after = working.balancesAfterPaid(allKeys);
+
+      expect(after.every((b) => b.isSquare), isTrue);
+      expect(after.fold<int>(0, (sum, b) => sum + b.netInPaise), 0);
+    });
+
+    test('an unknown key is ignored, not a crash or a zeroed person', () {
+      // Import/export carries the keys; a tick for a transfer that has since
+      // disappeared (an expense was deleted, the settlement recomputed) must
+      // leave the people exactly as they were.
+      final after = twoPerson.balancesAfterPaid({
+        'ghost>you:999999',
+        'you>nobody:1',
+      });
+
+      expect(
+        after.map((b) => b.netInPaise).toList(),
+        twoPerson.balances.map((b) => b.netInPaise).toList(),
+      );
+    });
+
+    test('the same paid key applied twice is idempotent', () {
+      final once = twoPerson.balancesAfterPaid({twoPersonKey});
+      final twice = twoPerson.balancesAfterPaid({twoPersonKey});
+
+      expect(
+        twice.map((b) => b.netInPaise).toList(),
+        once.map((b) => b.netInPaise).toList(),
+      );
+      expect(once.every((b) => b.isSquare), isTrue);
+    });
+
+    test('reopen is the empty set and restores the original nets', () {
+      final paid = twoPerson.balancesAfterPaid({twoPersonKey});
+      expect(paid.every((b) => b.isSquare), isTrue);
+
+      final reopened = twoPerson.balancesAfterPaid(const {});
+      expect(
+        reopened.map((b) => b.netInPaise).toList(),
+        twoPerson.balances.map((b) => b.netInPaise).toList(),
+      );
+    });
+
+    test('allPaid is true only once every transfer is settled', () {
+      expect(twoPerson.allPaid(const {}), isFalse);
+      expect(twoPerson.allPaid({twoPersonKey}), isTrue);
+    });
+
+    test('allPaid is true when there is nothing to pay', () {
+      final even = settlementFor([_p('a', 'A', 100), _p('b', 'B', 100)]);
+
+      expect(even.transfers, isEmpty);
+      expect(even.allPaid(const {}), isTrue);
+    });
+  });
+
   group('balancesFor', () {
     test('agrees with the transfers', () {
       final totals = [

@@ -11,7 +11,7 @@ import 'package:daily_companion/theme/app_theme.dart';
 /// The palette used to be persisted as an enum INDEX. Removing Kanagawa shifted
 /// every later index down by one, so a user whose saved index was 2 came back in
 /// a palette they had never chosen — silently, with no crash and no log line.
-/// Three of the five saved preferences would have changed.
+/// Three of the saved preferences would have changed.
 ///
 /// These tests write a LEGACY index by hand and assert the RIGHT palette comes
 /// back. Writing the index through the current enum's `index` would make every
@@ -28,9 +28,12 @@ void main() {
   }
 
   group('the legacy index migration', () {
-    test('a legacy 0 is TBRN', () async {
+    test('a legacy 0 resolves to Generic', () async {
+      // Index 0 meant the family that has since been removed. It resolves to
+      // the default, Generic, exactly as the removed-value case below does.
       final provider = await loadedWith({legacyKey: 0});
-      expect(provider.palette, AppPalette.tbrn);
+      expect(provider.palette, AppPalette.generic);
+      expect(provider.palette, AppTheme.defaultPalette);
     });
 
     test('a legacy 2 is SOLITUDE, not gruvbox', () async {
@@ -124,6 +127,44 @@ void main() {
       expect(provider.palette, AppPalette.catppuccin);
     });
 
+    test('a saved `tbrn` name migrates to Solitude and is rewritten', () async {
+      await loadedWith({nameKey: 'tbrn', 'theme_mode': ThemeMode.dark.index});
+      final prefs = await SharedPreferences.getInstance();
+
+      final reloaded = SettingsProvider();
+      await reloaded.load();
+      expect(reloaded.palette, AppPalette.solitude);
+      // Rewritten, not merely resolved in memory: no later read can see a
+      // family that no longer exists.
+      expect(prefs.getString(nameKey), 'solitude');
+      // The mode is a separate setting and must survive the palette migration.
+      expect(reloaded.themeMode, ThemeMode.dark);
+    });
+
+    test('a saved `dusk` name migrates to Solitude and is rewritten', () async {
+      await loadedWith({nameKey: 'dusk'});
+      final prefs = await SharedPreferences.getInstance();
+
+      final reloaded = SettingsProvider();
+      await reloaded.load();
+      expect(reloaded.palette, AppPalette.solitude);
+      // Rewritten, not merely resolved in memory: no later read can see a
+      // family that no longer exists.
+      expect(prefs.getString(nameKey), 'solitude');
+    });
+
+    test(
+      'only `dusk` and `tbrn` are migrated, other names are untouched',
+      () async {
+        for (final palette in AppPalette.values) {
+          final provider = await loadedWith({nameKey: palette.name});
+          final prefs = await SharedPreferences.getInstance();
+          expect(provider.palette, palette);
+          expect(prefs.getString(nameKey), palette.name);
+        }
+      },
+    );
+
     test('an unrecognised name falls back to the default', () async {
       final provider = await loadedWith({nameKey: 'a-palette-from-the-future'});
       expect(provider.palette, AppTheme.defaultPalette);
@@ -142,10 +183,12 @@ void main() {
   });
 
   group('the enum itself', () {
-    test('has exactly four families', () {
+    test('has exactly ten families', () {
       // The removal has to be visible in code, not just implied by a passing
-      // suite. A fifth family means someone added one.
-      expect(AppPalette.values, hasLength(4));
+      // suite. A tenth family means someone added one without a migration.
+      expect(AppPalette.values, hasLength(10));
+      expect(AppPalette.values.first, AppPalette.solitude);
+      expect(AppPalette.values.last, AppPalette.fieldbook);
     });
 
     test('no family is named kanagawa any more', () {
@@ -172,14 +215,18 @@ void main() {
   });
 
   group('defaults are preserved', () {
-    test('a user with NO stored settings gets system mode and TBRN', () async {
-      // The requirement: someone who has never opened Settings must not be
-      // forced out of their way. Both defaults are deliberate.
-      final provider = await loadedWith({});
-      expect(provider.palette, AppTheme.defaultPalette);
-      expect(provider.themeMode, ThemeMode.system);
-      expect(provider.variant, ThemeVariant.system);
-    });
+    test(
+      'a user with NO stored settings gets system mode and Generic',
+      () async {
+        // The requirement: someone who has never opened Settings must not be
+        // forced out of their way. Both defaults are deliberate.
+        final provider = await loadedWith({});
+        expect(provider.palette, AppPalette.generic);
+        expect(provider.palette, AppTheme.defaultPalette);
+        expect(provider.themeMode, ThemeMode.system);
+        expect(provider.variant, ThemeVariant.system);
+      },
+    );
 
     test('currency and theme mode still load from their integer keys', () async {
       // Left as indices on purpose: their enums are not changing and nothing is

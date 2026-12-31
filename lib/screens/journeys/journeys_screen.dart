@@ -1,26 +1,38 @@
+import 'package:daily_companion/widgets/tab_add_button.dart';
+import 'package:daily_companion/services/app_haptics.dart';
+import 'package:daily_companion/utils/civil_calendar.dart';
+import 'package:animations/animations.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:daily_companion/providers/journey_track_provider.dart';
 
+import 'journey_summary_sheet.dart';
+
+import 'package:daily_companion/models/commute.dart';
 import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/checklist_provider.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
 import 'package:daily_companion/providers/location_provider.dart';
+import 'package:daily_companion/providers/settings_provider.dart';
+import 'package:daily_companion/providers/transaction_provider.dart';
+import 'package:daily_companion/screens/commutes/commutes_screen.dart';
+import 'package:daily_companion/screens/journeys/add_journey_screen.dart';
 import 'package:daily_companion/screens/journeys/journey_detail_screen.dart';
 import 'package:daily_companion/screens/journeys/journey_detail_sheets.dart';
 import 'package:daily_companion/screens/journeys/heading_home_sheet.dart';
-import 'package:daily_companion/widgets/place_autocomplete_field.dart';
-import 'package:daily_companion/theme/app_accents.dart';
-import 'package:daily_companion/services/notification_service.dart';
-import 'package:daily_companion/theme/app_chart_colors.dart';
+import 'package:daily_companion/screens/locations/add_location_screen.dart';
+import 'package:daily_companion/services/commute_provider.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/theme/app_tokens.dart';
+import 'package:daily_companion/theme/design_roles.dart';
+import 'package:daily_companion/tutorial/tutorial_controller.dart';
+import 'package:daily_companion/tutorial/tutorial_target.dart';
 import 'package:daily_companion/utils/format.dart';
+import 'package:daily_companion/widgets/photo_thumbnail.dart';
 import 'package:daily_companion/widgets/widgets.dart';
-
-ColorScheme colorSchemeOf(BuildContext context) =>
-    Theme.of(context).colorScheme;
 
 class JourneysScreen extends StatefulWidget {
   const JourneysScreen({super.key});
@@ -30,1125 +42,1490 @@ class JourneysScreen extends StatefulWidget {
 }
 
 class _JourneysScreenState extends State<JourneysScreen> {
-  final _destinationController = TextEditingController();
-  final _originController = TextEditingController();
-  final _notesController = TextEditingController();
-  final _itemEntryController = TextEditingController();
-
-  /// What the user is packing, one entry at a time.
-  ///
-  /// This was a single "What are you taking? (comma separated)" field. The
-  /// journey model has always stored a list, so the commas were pure typing
-  /// ceremony: no way to see what was already added, no way to remove one item
-  /// without retyping the rest, and a stray comma silently creating an empty
-  /// entry. The list is the real shape of the data.
-  final List<String> _plannedItems = [];
-
   /// The month the shared log describes. Not editable here any more — the
   /// calendar in the app bar owns month navigation now — so it is just "now",
   /// stated once instead of at every use.
-  final DateTime _timelineMonth = DateTime.now();
-  DateTime? _plannedStart;
-
-  /// Ticked at creation to say this trip is the user's alone.
-  ///
-  /// Off by default, because the existing behaviour -- show the shared section,
-  /// say "Solo so far", offer the field -- is the right answer for a trip nobody
-  /// has joined yet. This is the answer for a trip the user does not want
-  /// shared at all, and it has to be chosen deliberately rather than inferred
-  /// from an empty roster, which is exactly the state it exists to differ from.
-  bool _solo = false;
+  final DateTime _timelineMonth = clock.now();
+  final _history = TextEditingController();
 
   @override
   void dispose() {
-    _destinationController.dispose();
-    _originController.dispose();
-    _notesController.dispose();
-    _itemEntryController.dispose();
+    _history.dispose();
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Consumer2<JourneyProvider, LocationProvider>(
-      builder: (context, journeyProvider, locationProvider, _) {
-        final active = journeyProvider.activeJourney;
-        final geofenceAlert = locationProvider.getGeofenceAlertForJourney(
-          active,
-        );
+  /// The saved-place hint's dismissal, mirrored from [SettingsProvider] into
+  /// state so it hides on the very tap that dismisses it, before the async
+  /// write lands. The provider holds the persisted fact — the one that must
+  /// survive a relaunch — and this local field holds the same fact as of this
+  /// State's lifetime. The hint is hidden when EITHER says dismissed: the
+  /// mirror alone reset on a fresh State and resurrected the hint on every
+  /// relaunch, because the persisted flag was never read.
+  bool _savedPlaceNoticeDismissed = false;
 
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('Journey Companion'),
-            actions: [
-              IconButton(
-                tooltip: 'Share journey log',
-                onPressed: () => _shareJourneys(journeyProvider),
-                icon: const Icon(Icons.ios_share_rounded),
-              ),
-              const AppCalendarButton(),
-              const AppGearButton(),
-            ],
-          ),
-          body: RefreshIndicator(
-            onRefresh: journeyProvider.loadJourneys,
-            child: ListView(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              children: [
-                if (active != null) ...[
-                  _ActiveJourneyCard(
-                    journey: active,
-                    onOpen: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => JourneyDetailScreen(journey: active),
-                      ),
-                    ),
-                    reminderHints: journeyProvider.smartReminders,
-                    onComplete: () async {
-                      // The sheet recaps the packing list and ends the trip. It
-                      // returns true only if it actually ended one, so a
-                      // dismissal leaves the trip running.
-                      await HeadingHomeSheet.show(context, active);
-                    },
-                  ),
-                  const SizedBox(height: AppSpacing.sm),
-                ],
-                if (geofenceAlert != null) ...[
-                  ContextCard(
-                    icon: Icons.location_on_rounded,
-                    title: 'Saved place alert',
-                    child: Text(geofenceAlert),
-                  ),
-                  const SizedBox(height: AppSpacing.sm),
-                ],
-                _buildStartJourneyCard(context, journeyProvider),
-                const SizedBox(height: AppSpacing.lg),
-                _SummaryRow(provider: journeyProvider),
-                const SizedBox(height: AppSpacing.lg),
-                // The month grid that used to live here is now the calendar in
-                // the app bar, on every tab. It answered a general question —
-                // "what was on the 12th?" — from the one screen that had
-                // nothing to do with it, and it duplicated day details the
-                // ledger already owns. Recent journeys below is the journey
-                // tab's actual job.
-                const SectionHeader('Recent journeys'),
-                const SizedBox(height: AppSpacing.xs),
-                if (journeyProvider.journeys.isEmpty)
-                  // Says what the section is for AND where the next trip
-                  // comes from. The bare sentence it replaced named neither
-                  // the screen nor a way forward, and the card that starts a
-                  // trip sits directly above it. Same component as every other
-                  // empty list in the app; the copy is asserted verbatim by
-                  // journey_items_test.
-                  const EmptyState(
-                    icon: Icons.flight_takeoff_rounded,
-                    title: 'No journeys yet',
-                    message:
-                        'Your trips will be listed here. Use "Start a '
-                        'new journey" above to log the first one.',
-                  )
-                else
-                  ...journeyProvider.journeys.map(
-                    // Newest first, so the next trip inserts at the top and
-                    // every tile below shifts: keyed so they move rather than
-                    // rebuild.
-                    (journey) => _JourneyTile(
-                      key: ValueKey<String>(journey.id),
-                      journey: journey,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        );
-      },
+  /// The persisted dismissal, read so the screen rebuilds when it changes.
+  ///
+  /// Optional: a screen rendered without [SettingsProvider] (a bare test
+  /// harness) still works, and simply behaves as if never dismissed.
+  bool _persistedNoticeDismissed(BuildContext context) {
+    try {
+      return context.select<SettingsProvider, bool>(
+        (settings) => settings.savedPlaceNoticeDismissed,
+      );
+    } on ProviderNotFoundException {
+      return false;
+    }
+  }
+
+  /// A provider the screen can work without.
+  ///
+  /// Trips states the spent amount when the ledger provider is in the tree, and
+  /// shows zero when a harness does not provide one. A list that refused to
+  /// render without the money provider would be worse than a list stating the
+  /// amount it knows.
+  T? _optional<T>(BuildContext context) {
+    try {
+      return context.watch<T>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  Future<void> _dismissSavedPlaceNotice() async {
+    setState(() => _savedPlaceNoticeDismissed = true);
+    await context.read<SettingsProvider>().dismissSavedPlaceNotice();
+  }
+
+  void _openDetail(BuildContext context, Journey journey) {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => JourneyDetailScreen(journey: journey)),
     );
   }
 
-  /// Adds what is in the entry field to the packing list.
+  /// Whether [hero]'s destination has no saved place to arrive at.
   ///
-  /// Commas still split, because that is how people paste a list they already
-  /// have somewhere, and rejecting that would be pedantic. The entry field is
-  /// cleared either way so the same text cannot be added twice by accident, and
-  /// a repeat of something already listed is ignored rather than duplicated.
-  void _addPlannedItems() {
-    final typed = _itemEntryController.text.trim();
-    if (typed.isEmpty) return;
-
-    final additions = typed
-        .split(',')
-        .map((item) => item.trim())
-        .where((item) => item.isNotEmpty);
-
-    setState(() {
-      for (final item in additions) {
-        final alreadyThere = _plannedItems.any(
-          (existing) => existing.toLowerCase() == item.toLowerCase(),
-        );
-        if (!alreadyThere) _plannedItems.add(item);
-      }
-    });
-    _itemEntryController.clear();
+  /// The same name match `LocationProvider.getGeofenceAlertForJourney` uses
+  /// for the arrival reminder (an equal name, or a destination that contains
+  /// the place's name), read here only to decide whether the one-line hint is
+  /// worth showing. No write, no provider change: the hint is a sentence with
+  /// a route into Add place.
+  bool _destinationHasNoPlace(LocationProvider locations, Journey? hero) {
+    if (hero == null) return false;
+    final target = hero.destination.trim();
+    if (target.isEmpty) return false;
+    return !locations.locations.any(
+      (place) =>
+          place.name.toLowerCase() == target.toLowerCase() ||
+          target.toLowerCase().contains(place.name.toLowerCase()),
+    );
   }
 
-  /// Fills [controller] with the name of the place the app thinks you are at.
-  ///
-  /// The button used to do nothing at all when there was no current location
-  /// — no sound, no word, no reason — which is the worst possible answer for
-  /// a control that looks like it should work.
-  void _fillFromCurrentLocation(
-    BuildContext context,
-    TextEditingController controller,
-  ) {
-    final locationProvider = context.read<LocationProvider>();
-    final currentId = locationProvider.currentLocationId;
-    final location = currentId == null
-        ? null
-        : locationProvider.getLocationById(currentId);
+  @override
+  Widget build(BuildContext context) {
+    final journeyProvider = context.watch<JourneyProvider>();
+    final locationProvider = context.watch<LocationProvider>();
+    final transactions = _optional<TransactionProvider>(context);
+    final checklists = _optional<ChecklistProvider>(context);
+    final settings = _optional<SettingsProvider>(context);
+    final commutes = _optional<CommuteProvider>(context);
+    final favouriteRoutes = commutes?.routes ?? const <CommuteRoute>[];
+    final forgotten = commutes?.forgotten.length ?? 0;
+    final currency = settings?.currency.symbol ?? AppFormat.rupeeSymbol;
 
-    if (location == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No current location saved yet'),
-          behavior: SnackBarBehavior.floating,
-          margin: EdgeInsets.all(AppSpacing.md),
-        ),
-      );
-      return;
+    // The hero is the RUNNING trip and nothing else. `activeJourney` falls
+    // back to the next upcoming trip when nothing is running, and dressing
+    // a future trip as the live one is how "Active" stopped meaning active.
+    final heroCandidate = journeyProvider.activeJourney;
+    final hero = heroCandidate?.status == JourneyStatus.active
+        ? heroCandidate
+        : null;
+
+    // ONLY a draft with nothing typed may be hidden. A draft with content is
+    // the user's work: it is listed, and the only ways out of it are Continue
+    // and the overflow's Discard.
+    final drafts = journeyProvider.drafts
+        .where(
+          (draft) =>
+              !draft.isEmptyDraft ||
+              (checklists?.getChecklistsForJourney(draft.id).isNotEmpty ??
+                  false),
+        )
+        .toList();
+    // PLANS FOR LATER are their own group at the top: a trip that has not
+    // started yet is not a month's history, and a month group that mixed it
+    // with trips that already happened read as if it had been taken.
+    final upcoming =
+        journeyProvider.journeys
+            .where(
+              (journey) =>
+                  journey.id != hero?.id &&
+                  journey.status == JourneyStatus.upcoming,
+            )
+            .toList()
+          ..sort((a, b) => a.startTime.compareTo(b.startTime));
+    final upcomingIds = upcoming.map((journey) => journey.id).toSet();
+    final past = journeyProvider.journeys
+        .where(
+          (journey) =>
+              journey.id != hero?.id && !upcomingIds.contains(journey.id),
+        )
+        .toList();
+    final query = _history.text.trim().toLowerCase();
+    final terms = query.split(RegExp(r'\s+'));
+    final matches = query.isEmpty
+        ? past
+        : past.where((trip) {
+            final route = [
+              trip.customTitle,
+              trip.origin,
+              trip.destination,
+              for (final stop in trip.stops) stop.name,
+            ].join(' ').toLowerCase();
+            return terms.every(route.contains);
+          }).toList();
+    final commuteHistory = matches
+        .where((journey) => journey.commute != null)
+        .toList();
+    final groups = _monthGroups(
+      matches.where((journey) => journey.commute == null).toList(),
+    );
+
+    final showSavedPlaceHint =
+        _destinationHasNoPlace(locationProvider, hero) &&
+        !(_savedPlaceNoticeDismissed || _persistedNoticeDismissed(context));
+
+    double spentOf(Journey journey) =>
+        transactions?.tripSpendForJourney(journey.id) ?? 0;
+
+    // The SAME answer the widget and the trip screen read, with items in the
+    // list as the condition: an empty pack has nothing to report.
+    PackProgress? packProgressOf(Journey journey) {
+      final progress = checklists?.packProgressFor(journey.id);
+      if (progress == null || progress.total == 0) return null;
+      return progress;
     }
-    controller.text = location.name;
-  }
 
-  /// Opens the preset picker and folds the chosen template into the list.
-  ///
-  /// Items already in the list are skipped, case-insensitively, for the same
-  /// reason the typed entry skips them: adding the same thing twice by
-  /// accident is a bug the user then has to clean up by hand.
-  Future<void> _choosePreset(BuildContext context) async {
-    final presets = context.read<ChecklistProvider>().presets;
-    if (presets.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'No presets yet — save one from a checklist’s menu first',
-          ),
-          behavior: SnackBarBehavior.floating,
-          margin: EdgeInsets.all(AppSpacing.md),
-        ),
-      );
-      return;
+    String? packLabelOf(Journey journey) {
+      final progress = packProgressOf(journey);
+      if (progress == null) return null;
+      return 'Pack ${progress.packed}/${progress.total}';
     }
 
-    final selectedPreset = await showDialog<Checklist>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Choose a preset'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: ListView.builder(
-            shrinkWrap: true,
-            itemCount: presets.length,
-            itemBuilder: (context, index) {
-              final preset = presets[index];
-              return ListTile(
-                title: Text(preset.name),
-                subtitle: Text(
-                  '${preset.items.length} ${preset.items.length == 1 ? 'item' : 'items'}',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
+    // The empty state's hint chips: places the user already saved, freshest
+    // first. Three at most — a suggestion row, not a second place list.
+    final recentPlaces = ([
+      ...locationProvider.locations,
+    ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt))).take(3).toList();
+
+    final add = FloatingActionButton(
+      key: const ValueKey('journeys-add'),
+      tooltip: 'New journey',
+      shape: const CircleBorder(),
+      onPressed: () => _openEditor(context),
+      child: const AddMark(Icons.route_outlined),
+    );
+    final draftsFirst =
+        drafts.isNotEmpty &&
+        hero == null &&
+        favouriteRoutes.isEmpty &&
+        forgotten == 0;
+    final completed = past.where((journey) => journey.completed).length;
+    return Scaffold(
+      appBar: AppBar(
+        toolbarHeight: 72,
+        title: AppType.tabTitle(context, 'Trips'),
+        actions: [
+          IconButton(
+            tooltip: 'Share journey log',
+            onPressed: () async {
+              final trips = [?hero, ...matches];
+              final choice = await showModalBottomSheet<int>(
+                context: context,
+                showDragHandle: true,
+                useSafeArea: true,
+                builder: (ctx) => ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: trips.length + 2,
+                  itemBuilder: (_, i) {
+                    if (i == 0) {
+                      return ListTile(
+                        title: Text(
+                          'Share',
+                          style: Theme.of(ctx).textTheme.headlineSmall,
+                        ),
+                      );
+                    }
+                    if (i == 1) {
+                      return ListTile(
+                        leading: const Icon(Icons.notes_rounded),
+                        title: const Text('Share journey log'),
+                        subtitle: const Text('Text summary'),
+                        onTap: () => Navigator.pop(ctx, -1),
+                      );
+                    }
+                    final trip = trips[i - 2];
+                    return ListTile(
+                      leading: const Icon(Icons.collections_outlined),
+                      title: Text(
+                        trip.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        '${CivilCalendar.display.format(trip.startTime)} · Create a journey card',
+                      ),
+                      onTap: () => Navigator.pop(ctx, i - 2),
+                    );
+                  },
                 ),
-                onTap: () => Navigator.of(context).pop(preset),
+              );
+              if (choice == null || !context.mounted) return;
+              if (choice < 0) {
+                await _shareJourneys(journeyProvider, commutes);
+                return;
+              }
+              final trip = trips[choice];
+              await showJourneySummarySheet(
+                context,
+                journey: trip,
+                track: context.read<JourneyTrackProvider?>()?.trackFor(trip.id),
+                pack: packProgressOf(trip),
               );
             },
+            icon: const Icon(Icons.ios_share_rounded),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
-    );
-    if (selectedPreset == null || !mounted) return;
-
-    setState(() {
-      for (final item in selectedPreset.items) {
-        final name = item.name.trim();
-        if (name.isEmpty) continue;
-        final alreadyThere = _plannedItems.any(
-          (existing) => existing.toLowerCase() == name.toLowerCase(),
-        );
-        if (!alreadyThere) _plannedItems.add(name);
-      }
-    });
-  }
-
-  /// Schedules ONE reminder for the start of this trip.
-  ///
-  /// The time offered starts from the planned start when there is one — the
-  /// reminder is about the trip, so the trip's own time is the sensible
-  /// default. A time that has already passed today is bumped to TOMORROW
-  /// rather than silently scheduled in the past, where it would never fire.
-  ///
-  /// One id, not one per tap: rescheduling replaces the previous reminder
-  /// instead of stacking a second alarm the user cannot find.
-  Future<void> _scheduleReminder(BuildContext context) async {
-    final messenger = ScaffoldMessenger.of(context);
-    final now = DateTime.now();
-
-    final selectedTime = await showTimePicker(
-      context: context,
-      initialTime: _plannedStart != null
-          ? TimeOfDay.fromDateTime(_plannedStart!)
-          : TimeOfDay.now(),
-    );
-    if (selectedTime == null || !mounted) return;
-
-    final base = _plannedStart ?? now;
-    var scheduled = DateTime(
-      base.year,
-      base.month,
-      base.day,
-      selectedTime.hour,
-      selectedTime.minute,
-    );
-    // Rolls forward until it is actually AHEAD of now. Adding a single day
-    // left a planned start from two or more days ago still in the past,
-    // where the alarm never fires while the snackbar promises it will — the
-    // CHANGELOG says "rolls to tomorrow", and that has to be true for any
-    // date the picker can produce, not just yesterday.
-    while (!scheduled.isAfter(now)) {
-      scheduled = scheduled.add(const Duration(days: 1));
-    }
-
-    final destination = _destinationController.text.trim();
-    // ONE fixed id, deliberately: a reminder set for a later trip replaces
-    // this slot's previous entry instead of stacking a second alarm behind
-    // it. The service derives the platform id deterministically from this
-    // string, so the replacement also holds across app restarts, and the
-    // snackbar below always names the time that is currently armed.
-    final scheduledOk = await NotificationService.scheduleAt(
-      id: 'journey_start_reminder',
-      title: 'Journey reminder',
-      body: destination.isEmpty
-          ? 'Time to start your journey!'
-          : 'Time to start your journey to $destination!',
-      scheduledTime: scheduled,
-    );
-
-    messenger.showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            Icon(
-              scheduledOk ? Icons.alarm_rounded : Icons.alarm_off_rounded,
-              size: 20,
-            ),
-            const SizedBox(width: AppSpacing.xs),
-            Expanded(
-              child: Text(
-                scheduledOk
-                    ? 'Reminder set for ${DateFormat.yMMMd().add_jm().format(scheduled)}'
-                    : 'The reminder could not be set',
+          // Stats is a fact about the WHOLE list, so it belongs above it and
+          // not as a link printed under the last row.
+          PopupMenuButton<String>(
+            key: const ValueKey('journeys-overflow'),
+            tooltip: 'More options',
+            onSelected: (value) {
+              if (value == 'stats') {
+                AppHaptics.tap();
+                JourneyStatSheet.show(context, JourneyStat.trips);
+              } else if (value == 'favourites') {
+                openCommutes(context);
+              }
+            },
+            itemBuilder: (context) => [
+              const PopupMenuItem(
+                value: 'stats',
+                child: Text('Stats', key: ValueKey('journeys-stats')),
               ),
-            ),
-          ],
-        ),
-        behavior: SnackBarBehavior.floating,
-        margin: const EdgeInsets.all(AppSpacing.md),
-      ),
-    );
-  }
-
-  Widget _buildStartJourneyCard(
-    BuildContext context,
-    JourneyProvider journeyProvider,
-  ) {
-    return AppSurface(
-      tier: AppSurfaceTier.raised,
-      padding: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      child: ExpansionTile(
-        leading: Icon(
-          Icons.play_arrow_rounded,
-          color: Theme.of(context).colorScheme.primary,
-        ),
-        title: Text(
-          'Start a new journey',
-          style: Theme.of(context).textTheme.titleSmall
-              ?.copyWith(fontWeight: FontWeight.w600),
-        ),
-        childrenPadding: const EdgeInsets.fromLTRB(
-          AppSpacing.md,
-          0,
-          AppSpacing.md,
-          AppSpacing.md,
-        ),
-        children: [
-          PlaceAutocompleteField(
-            controller: _originController,
-            label: 'Where are you starting?',
-            onUseCurrentLocation: () =>
-                _fillFromCurrentLocation(context, _originController),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          PlaceAutocompleteField(
-            controller: _destinationController,
-            label: 'Where are you going?',
-            onUseCurrentLocation: () =>
-                _fillFromCurrentLocation(context, _destinationController),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          _PackingListEditor(
-            entryController: _itemEntryController,
-            items: _plannedItems,
-            onAdd: _addPlannedItems,
-            onRemove: (item) => setState(() => _plannedItems.remove(item)),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          // NEXT TO THE EDITOR IT FEEDS, and left-aligned like every other
-          // action on this card: a bare TextButton in a Column centres itself
-          // horizontally, which is why the old pair of them drifted to the
-          // middle of the sheet while everything around them sat on the left
-          // edge.
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: () => _choosePreset(context),
-              icon: const Icon(Icons.playlist_add_check_rounded, size: 18),
-              label: const Text('Add from preset'),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.xxs),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _plannedStart == null
-                      ? 'Starts now'
-                      : 'Starts: ${DateFormat.yMMMd().add_jm().format(_plannedStart!)}',
-                  style: Theme.of(context).textTheme.bodyMedium,
+              if (commutes != null)
+                const PopupMenuItem(
+                  value: 'favourites',
+                  child: Text('Favourite routes'),
                 ),
-              ),
-              TextButton.icon(
-                onPressed: () async {
-                  final now = DateTime.now();
-                  final picked = await showDatePicker(
-                    context: context,
-                    initialDate: _plannedStart ?? now,
-                    firstDate: DateTime(2020),
-                    lastDate: DateTime(2100),
-                  );
-                  if (picked != null) {
-                    if (!context.mounted) return;
-                    final time = await showTimePicker(
-                      context: context,
-                      initialTime: TimeOfDay.now(),
-                    );
-                    if (!context.mounted) return;
-                    setState(() {
-                      _plannedStart = DateTime(
-                        picked.year,
-                        picked.month,
-                        picked.day,
-                        time?.hour ?? now.hour,
-                        time?.minute ?? now.minute,
-                      );
-                    });
-                  }
-                },
-                icon: const Icon(Icons.event_rounded, size: 18),
-                label: const Text('Planned start'),
-              ),
             ],
           ),
-          const SizedBox(height: AppSpacing.xxs),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: () => _scheduleReminder(context),
-              icon: const Icon(Icons.alarm_rounded, size: 18),
-              label: const Text('Remind me'),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          // A checkbox, not a switch: the label is the whole point, and a
-          // switch with no words beside it is a guess about what is on.
-          CheckboxListTile(
-            value: _solo,
-            onChanged: (value) => setState(() => _solo = value ?? false),
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            controlAffinity: ListTileControlAffinity.leading,
-            title: Text(
-              'Solo trip',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-            subtitle: Text(
-              // Not "no people section": a solo trip still draws a Shared
-              // block with a header and a way back to sharing. What it does
-              // not draw is the roster, the add field, or the splitting UI,
-              // and that is what this line is promising.
-              'Nobody to add, nothing to split.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          TextField(
-            controller: _notesController,
-            minLines: 2,
-            maxLines: 4,
-            decoration: const InputDecoration(labelText: 'Trip notes'),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: () async {
-                HapticFeedback.heavyImpact();
-
-                // Read at the moment of the action, not watched by the build.
-                // This screen's own build does not watch ChecklistProvider --
-                // the active card and each trip row do, for their own state --
-                // so pulling it in here too would only add a second reason for
-                // the whole timeline to rebuild over one value used once, on
-                // one button.
-                final checklists = context.read<ChecklistProvider>();
-                final destination = _destinationController.text.trim();
-                final origin = _originController.text.trim();
-                if (destination.isEmpty || origin.isEmpty) {
-                  HapticFeedback.vibrate();
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Origin and destination are required.'),
-                      behavior: SnackBarBehavior.floating,
-                      margin: EdgeInsets.all(AppSpacing.md),
-                    ),
-                  );
-                  return;
-                }
-
-                // The items typed into this journey become a real, tickable
-                // checklist in the same breath as the journey itself. That step
-                // lives inside `startJourney`, not here: a caller that forgot it
-                // produced a journey whose items went nowhere, and the trip's
-                // own "Pack for this trip" button then stayed on screen forever
-                // reporting that the user had already packed.
-                await journeyProvider.startJourney(
-                  destination: destination,
-                  origin: origin,
-                  notes: _notesController.text.trim(),
-                  items: List.of(_plannedItems),
-                  plannedStart: _plannedStart,
-                  isSolo: _solo,
-                  checklists: checklists,
-                );
-                if (!mounted) return;
-                setState(() => _plannedStart = null);
-
-                _destinationController.clear();
-                _originController.clear();
-                _notesController.clear();
-                _itemEntryController.clear();
-                setState(() {
-                  _plannedItems.clear();
-                  // Reset with the rest of the form, or the next journey the
-                  // user writes is silently solo because the last one was.
-                  _solo = false;
-                });
-                if (!context.mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: const Row(
-                      children: [
-                        Icon(Icons.check_circle, color: Colors.white),
-                        SizedBox(width: AppSpacing.xs),
-                        Expanded(child: Text('Journey started!')),
-                      ],
-                    ),
-                    // A success snackbar, themed rather than pinned to
-                    // Colors.green, which ignored the app's palette and the
-                    // user's dark mode.
-                    backgroundColor: AppColors.success,
-                    behavior: SnackBarBehavior.floating,
-                    margin: const EdgeInsets.all(AppSpacing.md),
-                  ),
-                );
-              },
-              icon: const Icon(Icons.play_arrow_rounded),
-              label: const Text('Start journey'),
-            ),
-          ),
+          const AppGearButton(),
         ],
       ),
-    );
-  }
-
-  Future<void> _shareJourneys(JourneyProvider provider) async {
-    final summary = provider.buildShareSummaryText(month: _timelineMonth);
-    final lines = <String>[
-      'Journey Log',
-      '================',
-      summary,
-      '---',
-      ...provider.journeys.map((journey) {
-        final start = DateFormat.yMMMd().add_jm().format(journey.startTime);
-        final end = journey.endTime == null
-            ? 'In progress'
-            : DateFormat.yMMMd().add_jm().format(journey.endTime!);
-        return [
-          '${journey.origin} → ${journey.destination}',
-          'Status: ${journey.completed ? 'Completed' : 'Active'}',
-          'Started: $start',
-          'Ended: $end',
-          if (journey.notes.isNotEmpty) 'Notes: ${journey.notes}',
-          if (journey.items.isNotEmpty) 'Items: ${journey.items.join(', ')}',
-          '---',
-        ].join('\n');
-      }),
-    ];
-
-    await SharePlus.instance.share(ShareParams(text: lines.join('\n')));
-  }
-}
-
-class _SummaryRow extends StatelessWidget {
-  const _SummaryRow({required this.provider});
-
-  final JourneyProvider provider;
-
-  @override
-  Widget build(BuildContext context) {
-    // Each stat carries the sheet it opens, so the number on screen and the
-    // detail behind it cannot drift apart.
-    final stats = [
-      (
-        label: 'Trips',
-        value: provider.totalJourneys.toString(),
-        icon: Icons.route_rounded,
-        stat: JourneyStat.trips,
-      ),
-      (
-        label: 'Completed',
-        value: provider.completedJourneys.toString(),
-        icon: Icons.check_circle_rounded,
-        stat: JourneyStat.completed,
-      ),
-      (
-        label: 'Avg. time',
-        value: AppFormat.duration(provider.averageJourneyMinutes),
-        icon: Icons.timer_rounded,
-        stat: JourneyStat.averageTime,
-      ),
-      (
-        label: 'Packed',
-        value: provider.totalPackedItems.toString(),
-        icon: Icons.backpack_rounded,
-        stat: JourneyStat.packed,
-      ),
-    ];
-
-    return Column(
-      children: [
-        Row(
+      floatingActionButton: add,
+      body: RefreshIndicator(
+        onRefresh: journeyProvider.loadJourneys,
+        child: ListView(
+          padding: draftsFirst
+              ? AppSpacing.screenPaddingWithFab.copyWith(top: 0)
+              : AppSpacing.screenPaddingWithFab,
           children: [
-            Expanded(child: _tile(context, stats[0])),
-            const SizedBox(width: AppSpacing.sm),
-            Expanded(child: _tile(context, stats[1])),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Row(
-          children: [
-            Expanded(child: _tile(context, stats[2])),
-            const SizedBox(width: AppSpacing.sm),
-            Expanded(child: _tile(context, stats[3])),
-          ],
-        ),
-      ],
-    );
-  }
+            // READING ORDER: the running trip first, then the plans, then the
+            // months. Searching history always leaves the live trip in reach.
+            if (hero != null)
+              ActiveJourneyCard(
+                key: const ValueKey('active-journey-hero'),
+                journey: hero,
+                spent: spentOf(hero),
+                currencySymbol: currency,
+                packLabel: packLabelOf(hero),
+                onOpen: () => _openDetail(context, hero),
+                onHeadingHome: () => HeadingHomeSheet.show(context, hero),
+                onComplete: () =>
+                    context.read<JourneyProvider>().completeJourney(hero.id),
+              ),
 
-  Widget _tile(
-    BuildContext context,
-    ({String label, String value, IconData icon, JourneyStat stat}) stat,
-  ) {
-    return Semantics(
-      button: true,
-      label: '${stat.label}: ${stat.value}. Tap for details.',
-      child: InkWell(
-        borderRadius: AppRadii.smallRadius,
-        onTap: () {
-          HapticFeedback.lightImpact();
-          JourneyStatSheet.show(context, stat.stat);
-        },
-        child: AppStatTile(
-          icon: stat.icon,
-          label: stat.label,
-          value: stat.value,
-        ),
-      ),
-    );
-  }
-
-  /// A duration in the largest unit that says something.
-  ///
-  /// Days-aware, because the device showed a three-day average trip as "72h 0m".
-  /// That is arithmetically right and useless to read: nobody thinks in 72-hour
-  /// units, and "0m" at the end is noise. Only two units, and only as many as
-  /// carry information — a trip of two days is "2d 3h", not "2d 3h 0m".
-}
-
-class _ActiveJourneyCard extends StatelessWidget {
-  const _ActiveJourneyCard({
-    required this.journey,
-    required this.reminderHints,
-    required this.onComplete,
-    required this.onOpen,
-  });
-
-  final Journey journey;
-  final List<String> reminderHints;
-  final VoidCallback onComplete;
-  final VoidCallback onOpen;
-
-  @override
-  Widget build(BuildContext context) {
-    final started = DateFormat('MMM d, h:mm a').format(journey.startTime);
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final accents = AppAccents.of(context);
-
-    // Selected, not watched: a trip usually starts with no checklist and gains
-    // one moments later, and this card has to redraw when it does — but that is
-    // a bool, and watching the whole provider redrew it on every checklist
-    // change to any trip in the app. Null-progress on the tile below is the
-    // same signal seen from the other end.
-    final hasLinkedChecklist = context.select<ChecklistProvider, bool>(
-      (p) => p.getChecklistsForJourney(journey.id).isNotEmpty,
-    );
-
-    // The card this is drawn on, so both accents can be resolved FOR it rather
-    // than assumed. On Gruvbox the container is `selection` #504945 and both
-    // accents measure about 2.7:1 on it -- under the 3:1 floor for a non-text
-    // mark -- so they are lightened here rather than shipped as authored.
-    final card = AppSurfaces.specFor(AppSurfaceTier.accent, colorScheme).color;
-    final ink = colorScheme.onPrimaryContainer;
-    final quiet = ink.withValues(alpha: 0.72);
-    final supporting = AppCategoryColour.resolve(accents.cool, card);
-    final emphasis = AppCategoryColour.resolve(accents.warm, card);
-
-    // The journey in progress is the single most important thing on this
-    // screen, so it is the screen's one accent surface.
-    return AppSurface(
-      tier: AppSurfaceTier.accent,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // THE EYEBROW, in the second accent.
-          //
-          // Everything on this card used to be one colour, so nothing on it read
-          // as more important than anything else -- which is what "bad in every
-          // theme" looked like. The label is what the card IS, so it is the one
-          // thing that should not be the loudest: small, tracked out, and in the
-          // cool accent rather than the amber everything else competes for.
-          Row(
-            children: [
-              Icon(Icons.route_rounded, size: 16, color: supporting),
-              const SizedBox(width: AppSpacing.xs),
-              Text(
-                'ACTIVE JOURNEY',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: supporting,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.1,
-                ),
+            // ONE line of advice under the card it belongs to, with the one
+            // action that fixes it. The same dismissal the alert card had:
+            // advice the user cannot move past is a nag.
+            if (showSavedPlaceHint && hero != null) ...[
+              const SizedBox(height: AppSpacing.xxs),
+              _SavedPlaceHint(
+                journey: hero,
+                onDismiss: _dismissSavedPlaceNotice,
               ),
             ],
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          InkWell(
-            onTap: onOpen,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // The loudest thing on the card, and the only large text.
-                //
-                // Clamped to two lines with an ellipsis: at `titleLarge` a long
-                // origin and destination ran into the open affordance on the
-                // right, and two place names colliding reads as a rendering
-                // fault rather than as a long name.
-                Expanded(
-                  child: Text(
-                    '${journey.origin} \u2192 ${journey.destination}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: ink,
-                      fontWeight: FontWeight.w700,
-                      height: 1.2,
-                    ),
-                  ),
+
+            if (favouriteRoutes.isNotEmpty || forgotten > 0) ...[
+              if (hero != null && !showSavedPlaceHint)
+                const SizedBox(height: AppSpacing.sm),
+              AppSection(
+                title: 'Favourite routes',
+                trailing: TextButton(
+                  onPressed: () => openCommutes(context),
+                  child: const Text('See all'),
                 ),
-                const SizedBox(width: AppSpacing.xs),
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Icon(
-                    Icons.open_in_new_rounded,
-                    size: 16,
-                    color: quiet,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppSpacing.xxs),
-          Text(
-            'Started $started',
-            style: theme.textTheme.bodySmall?.copyWith(color: quiet),
-          ),
-          if (!hasLinkedChecklist && journey.items.isNotEmpty) ...[
-            const SizedBox(height: AppSpacing.md),
-            // The LEGACY packing list: rows written before a trip's items
-            // became a real, tickable checklist. They have no ticks and no
-            // entry in the Pack tab, so this card is the only place they exist
-            // and dropping them would make them unreachable from anywhere.
-            //
-            // Gated on `!hasLinkedChecklist` for the same reason the trip's own
-            // screen gates its header chips: a trip started from the app now
-            // turns its items into a checklist in the same breath, and drawing
-            // them here as well showed one list twice in two visual forms,
-            // one of which could never be ticked -- on two different screens.
-            //
-            // A low tint of the second accent, labels still in ink so they
-            // clear the text contrast and not the non-text one.
-            Wrap(
-              spacing: AppSpacing.xs,
-              runSpacing: AppSpacing.xs,
-              children: journey.items
-                  .map(
-                    (item) => Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.sm,
-                        vertical: AppSpacing.xxs,
-                      ),
-                      decoration: BoxDecoration(
-                        color: supporting.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(AppRadii.small),
-                        border: Border.all(
-                          color: supporting.withValues(alpha: 0.35),
-                        ),
-                      ),
-                      child: Text(
-                        item,
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: ink,
-                        ),
-                      ),
-                    ),
-                  )
-                  .toList(),
-            ),
-          ],
-          if (reminderHints.isNotEmpty) ...[
-            const SizedBox(height: AppSpacing.md),
-            // The reminders, as ONE quiet inset block.
-            //
-            // They were two identical bell icons each followed by a paragraph of
-            // generic advice, drawn in the same ink and the same size as
-            // everything else, so the card's loudest content was filler. One
-            // marker, one block, secondary weight: present, and not competing.
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(AppSpacing.sm),
-              decoration: BoxDecoration(
-                color: colorScheme.surface.withValues(alpha: 0.5),
-                borderRadius: BorderRadius.circular(AppRadii.small),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  for (final route in favouriteRoutes.take(3))
+                    CommuteRouteRow(key: ValueKey(route.id), route: route),
+                  if (forgotten > 0)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        forgotten == 1
+                            ? 'Review 1 suggested journey'
+                            : 'Review $forgotten suggested journeys',
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => openCommutes(context),
+                    ),
+                ],
+              ),
+            ],
+
+            if (drafts.isNotEmpty) ...[
+              if (!draftsFirst) const SizedBox(height: AppSpacing.xs),
+              _DraftsSection(
+                drafts: drafts,
+                onOpen: (draft) => _openEditor(context, draft: draft),
+              ),
+            ],
+
+            // Plans first, then the months. The group is keyed so a test (and
+            // a future screen) can find the one place upcoming trips live.
+            if (upcoming.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.lg),
+              AppSection(
+                key: const ValueKey('journey-upcoming'),
+                title: 'Upcoming',
+                children: [
+                  for (var i = 0; i < upcoming.length; i++) ...[
+                    if (i > 0) const SizedBox(height: AppSpacing.xs),
+                    // The tour teaches the FIRST upcoming trip only; later
+                    // cards are ordinary.
+                    if (i == 0)
+                      TutorialTarget(
+                        name: 'journeys.upcomingCard',
+                        child: _UpcomingTripCard(
+                          key: ValueKey<String>(upcoming[i].id),
+                          journey: upcoming[i],
+                          packProgress: packProgressOf(upcoming[i]),
+                          isNext: true,
+                          onOpened: () =>
+                              TutorialController.maybeOf(context)
+                                  ?.signal('journey.opened'),
+                        ),
+                      )
+                    else
+                      _UpcomingTripCard(
+                        key: ValueKey<String>(upcoming[i].id),
+                        journey: upcoming[i],
+                        packProgress: packProgressOf(upcoming[i]),
+                      ),
+                  ],
+                ],
+              ),
+            ],
+
+            if (past.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.lg),
+              TextField(
+                key: const ValueKey('search-trip-history'),
+                controller: _history,
+                onChanged: (_) => setState(() {}),
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: 'Search past trips by place or title',
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  suffixIcon: _history.text.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear trip search',
+                          onPressed: () => setState(_history.clear),
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                ),
+              ),
+              if (matches.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: Text('No past trips match your search.'),
+                ),
+            ],
+            if (completed > 0)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  key: const ValueKey('journeys-history-summary'),
+                  onPressed: () =>
+                      JourneyStatSheet.show(context, JourneyStat.trips),
+                  icon: const Icon(Icons.bar_chart_rounded, size: 20),
+                  label: Text(
+                    completed == 1
+                        ? '1 completed trip'
+                        : '$completed completed trips',
+                  ),
+                ),
+              ),
+            if (commuteHistory.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.xs),
+              AppSection(
+                title: 'Commute history',
+                children: [
+                  for (final journey in commuteHistory) ...[
+                    _JourneyCard(
+                      key: ValueKey<String>(journey.id),
+                      journey: journey,
+                      spent: spentOf(journey),
+                      currency: currency,
+                      packProgress: packProgressOf(journey),
+                    ),
+                    if (journey != commuteHistory.last)
+                      const Divider(height: 1),
+                  ],
+                ],
+              ),
+            ],
+
+            for (final group in groups) ...[
+              const SizedBox(height: AppSpacing.lg),
+              AppSection(
+                key: ValueKey(
+                  'journey-month-${group.month.year}-${group.month.month}',
+                ),
+                title: CivilCalendar.display.range(group.month),
+                trailing: _MonthSummary(
+                  key: ValueKey(
+                    'journey-month-summary-${group.month.year}-'
+                    '${group.month.month}',
+                  ),
+                  trips: group.journeys.length,
+                  total: group.journeys.fold<double>(
+                    0,
+                    (sum, journey) => sum + spentOf(journey),
+                  ),
+                  currency: currency,
+                ),
+                children: [
+                  for (var i = 0; i < group.journeys.length; i++) ...[
+                    if (i > 0) const Divider(height: 1),
+                    _JourneyCard(
+                      key: ValueKey<String>(group.journeys[i].id),
+                      journey: group.journeys[i],
+                      spent: spentOf(group.journeys[i]),
+                      currency: currency,
+                      packProgress: packProgressOf(group.journeys[i]),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+
+            // A list holding only plans still says that no journey has
+            // happened. The card is the way in, not a description of the
+            // empty slot.
+            if (journeyProvider.journeys.isEmpty && drafts.isEmpty) ...[
+              const SizedBox(height: AppSpacing.xl),
+              _EmptyTripsCard(
+                places: recentPlaces,
+                onPlan: () => _openEditor(context),
+                onPlace: (place) =>
+                    _openEditor(context, destinationPlace: place),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The list's months, newest first, with each month's trips newest first.
+  ///
+  /// A month is the one group a trip always has without asking a question:
+  /// nothing here has to be labelled "past" or "upcoming".
+  List<({DateTime month, List<Journey> journeys})> _monthGroups(
+    List<Journey> journeys,
+  ) {
+    final byMonth = <DateTime, List<Journey>>{};
+    for (final journey in journeys) {
+      final month = CivilCalendar.display.window(journey.startTime).start;
+      byMonth.putIfAbsent(month, () => []).add(journey);
+    }
+    final months = byMonth.keys.toList()..sort((a, b) => b.compareTo(a));
+    return [
+      for (final month in months)
+        (
+          month: month,
+          journeys: byMonth[month]!
+            ..sort((a, b) => b.startTime.compareTo(a.startTime)),
+        ),
+    ];
+  }
+
+  /// True while a draft is being created and the editor pushed.
+  ///
+  /// A double tap on the add button used to be harmless when the form was
+  /// inline. Now it would create two records and push two editors.
+  bool _openingEditor = false;
+
+  /// Opens the editor for a new plan or an existing draft.
+  ///
+  /// A NEW draft is created HERE, before the route is pushed, rather than in
+  /// the editor's `initState`. That keeps the write on the tap that asked for
+  /// it: the editor then always receives a real record, and a screen that is
+  /// opened without one (a direct construction, a restored route) still has
+  /// its own fallback.
+  Future<void> _openEditor(
+    BuildContext context, {
+    Journey? draft,
+    Location? destinationPlace,
+  }) async {
+    if (_openingEditor) return;
+    _openingEditor = true;
+    final journeys = context.read<JourneyProvider>();
+    try {
+      final locations = context.read<LocationProvider?>();
+      final currentId = locations?.currentLocationId;
+      final currentPlace = currentId == null
+          ? null
+          : locations?.getLocationById(currentId);
+      final record =
+          draft ??
+          await journeys.createDraft(
+            originPlace: currentPlace,
+            destinationPlace: destinationPlace,
+          );
+      if (!context.mounted) return;
+      await _editDraft(context, record);
+    } finally {
+      _openingEditor = false;
+    }
+  }
+
+  Future<void> _editDraft(BuildContext context, Journey draft) async {
+    final saved = await Navigator.of(context).push<Journey>(
+      MaterialPageRoute(builder: (_) => AddJourneyScreen(draft: draft)),
+    );
+    if (saved == null ||
+        !context.mounted ||
+        saved.status != JourneyStatus.active) {
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => JourneyDetailScreen(journey: saved)),
+    );
+  }
+
+  Future<void> _shareJourneys(
+    JourneyProvider provider,
+    CommuteProvider? commutes,
+  ) async {
+    bool hideRoute(Journey journey) =>
+        journey.commute != null && (commutes?.hideSharedEndpoints ?? true);
+    final trips =
+        provider.journeys.where((j) => j.completed || j.isRunning).toList()
+          ..sort((a, b) => b.startTime.compareTo(a.startTime));
+    if (trips.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Start a journey to share a log.')),
+      );
+      return;
+    }
+    final selected = {
+      for (final t in trips)
+        if (CivilCalendar.display.sameMonth(t.startTime, _timelineMonth)) t.id,
+    };
+    var notes = false;
+    final approved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, redraw) => SafeArea(
+          child: SizedBox(
+            height: MediaQuery.sizeOf(ctx).height * .73,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Share journey log',
+                    style: Theme.of(ctx).textTheme.headlineSmall,
+                  ),
                   Row(
                     children: [
-                      Icon(
-                        Icons.notifications_active_rounded,
-                        color: quiet,
-                        size: 14,
-                      ),
-                      const SizedBox(width: AppSpacing.xxs),
                       Expanded(
                         child: Text(
-                          'While you are out',
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: quiet,
-                            fontWeight: FontWeight.w600,
-                          ),
+                          '${selected.length} of ${trips.length} trips',
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => redraw(() {
+                          if (selected.length == trips.length) {
+                            selected.clear();
+                          } else {
+                            selected.addAll(trips.map((t) => t.id));
+                          }
+                        }),
+                        child: Text(
+                          selected.length == trips.length
+                              ? 'Clear all'
+                              : 'Select all',
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: AppSpacing.xxs),
-                  for (final hint in reminderHints)
-                    Padding(
-                      padding: const EdgeInsets.only(top: AppSpacing.xxs),
-                      child: Text(
-                        hint,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: quiet,
-                        ),
-                      ),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: trips.length,
+                      itemBuilder: (_, i) {
+                        final trip = trips[i];
+                        return CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: selected.contains(trip.id),
+                          onChanged: (v) => redraw(() {
+                            if (v == true) {
+                              selected.add(trip.id);
+                            } else {
+                              selected.remove(trip.id);
+                            }
+                          }),
+                          title: Text(
+                            hideRoute(trip)
+                                ? 'Commute'
+                                : journeyRouteTitle(trip),
+                          ),
+                          subtitle: Text(
+                            '${AppFormat.shortDate(trip.startTime)} · ${trip.durationText}',
+                          ),
+                        );
+                      },
                     ),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Include trip notes'),
+                    value: notes,
+                    onChanged: (v) => redraw(() => notes = v),
+                  ),
+                  FilledButton.icon(
+                    onPressed: selected.isEmpty
+                        ? null
+                        : () => Navigator.pop(ctx, true),
+                    icon: const Icon(Icons.ios_share_rounded),
+                    label: const Text('Share selected trips'),
+                  ),
+                  const SizedBox(height: 12),
                 ],
               ),
             ),
-          ],
-          const SizedBox(height: AppSpacing.md),
-          // AN OUTLINED BUTTON, not a filled one.
-          //
-          // The trip is in progress: it is the card's subject, and the route
-          // name is the thing being looked at. Ending the trip is the action
-          // that CLOSES all of that, so it should be reachable, not louder than
-          // the name. Filled in the warm accent it was the most saturated thing
-          // on the card and the eye went to the button before the trip.
-          //
-          // "Heading home?" rather than "Complete journey": it is the moment
-          // described in the first person, and it leads somewhere -- the sheet
-          // that walks the packing list before ending anything. The old label
-          // named a state change with no indication anything else happens.
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              key: const ValueKey('complete-journey'),
-              style: OutlinedButton.styleFrom(
-                // The emphasis accent as the OUTLINE, so the row still reads as
-                // the card's action and is findable, without the slab of fill
-                // that made it the loudest element.
-                foregroundColor: emphasis,
-                side: BorderSide(
-                  color: emphasis.withValues(alpha: 0.7),
-                  width: 1.5,
-                ),
-              ),
-              onPressed: onComplete,
-              icon: const Icon(Icons.home_rounded, size: 18),
-              label: const Text('Heading home?'),
+          ),
+        ),
+      ),
+    );
+    if (approved != true || !mounted) return;
+    final chosen = trips.where((t) => selected.contains(t.id)).toList();
+    final lines = <String>[
+      'JOURNEY LOG   /   ${chosen.length} ${chosen.length == 1 ? "TRIP" : "TRIPS"}',
+      for (final (i, trip) in chosen.indexed) ...[
+        '',
+        '${(i + 1).toString().padLeft(2, "0")}   ${hideRoute(trip) ? "Commute" : journeyRouteTitle(trip)}',
+        displayDay(trip.startTime, DateFormat.yMMMd().add_jm(), time: 'h:mm a'),
+        [
+          trip.completed ? trip.durationText : 'In progress',
+          if (trip.commute?.mode == CommuteRecordingMode.estimated) 'Estimated',
+          if (!hideRoute(trip)) '${trip.sortedStops.length} stops',
+        ].join('  ·  '),
+        if (notes && !hideRoute(trip) && trip.notes.trim().isNotEmpty)
+          trip.notes.trim(),
+      ],
+    ];
+    final box = context.findRenderObject() as RenderBox?;
+    await SharePlus.instance.share(
+      ShareParams(
+        text: lines.join('\n'),
+        sharePositionOrigin: box == null
+            ? null
+            : box.localToGlobal(Offset.zero) & box.size,
+      ),
+    );
+  }
+}
+
+class _SavedPlaceHint extends StatelessWidget {
+  const _SavedPlaceHint({required this.journey, required this.onDismiss});
+
+  final Journey journey;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final stop = journey.sortedStops
+        .where((s) => s.role == JourneyStopRole.destination)
+        .firstOrNull;
+    final destination = journey.destination;
+    return Row(
+      children: [
+        Expanded(
+          child: TextButton.icon(
+            key: const ValueKey('add-destination-place'),
+            style: TextButton.styleFrom(
+              alignment: Alignment.centerLeft,
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(48, 48),
+            ),
+            icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+            label: Text('Save $destination for arrival alerts'),
+            onPressed: () => AddLocationScreen.show(
+              context,
+              initialName: destination,
+              initialLatitude: stop?.latitude,
+              initialLongitude: stop?.longitude,
             ),
           ),
+        ),
+        IconButton(
+          tooltip: 'Dismiss',
+          style: IconButton.styleFrom(minimumSize: const Size.square(48)),
+          iconSize: 18,
+          onPressed: onDismiss,
+          icon: const Icon(Icons.close_rounded),
+        ),
+      ],
+    );
+  }
+}
+
+/// One plan the user has not started yet, as a flat row.
+///
+/// It is not a trip: no status colour, no packing progress, no trip actions.
+/// It offers the two things that matter about an abandoned plan — a way back
+/// into it, and a way to throw it away one tap deeper — plus when it was
+/// created and last touched, so a list of several plans has an order.
+class _DraftRow extends StatelessWidget {
+  const _DraftRow({super.key, required this.draft, required this.onOpen});
+
+  final Journey draft;
+  final VoidCallback onOpen;
+
+  Future<void> _discard(BuildContext context) async {
+    final journeys = context.read<JourneyProvider>();
+    ChecklistProvider? checklists;
+    try {
+      checklists = context.read<ChecklistProvider>();
+    } on ProviderNotFoundException {
+      checklists = null;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Discard draft?'),
+        content: Text(
+          (checklists?.getChecklistsForJourney(draft.id).isNotEmpty ?? false)
+              ? 'Remove "${draft.title}"? Your linked packs will stay in Pack.'
+              : '"${draft.title}" will be removed. This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && context.mounted) {
+      final removed = await journeys.discardDraft(
+        draft.id,
+        checklists: checklists,
+      );
+      if (context.mounted && !removed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Couldn’t discard the draft. Try again.'),
+          ),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = AppTokens.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final created = displayDay(
+      draft.createdAt,
+      DateFormat('MMM d'),
+      year: false,
+    );
+    final edited = displayDay(
+      draft.updatedAt,
+      DateFormat('MMM d'),
+      year: false,
+    );
+
+    // FLAT: a draft is a plan, and a box around it would give it the weight of
+    // a running trip. One action on the row (Continue); Discard stays in the
+    // overflow because it destroys the work.
+    return InkWell(
+      onTap: onOpen,
+      borderRadius: AppRadii.controlRadius,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    draft.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppType.rowTitle(scheme),
+                  ),
+                  // ONE ellipsised line. At 360 the two dates wrapped to
+                  // three lines and turned the row into a tall block beside
+                  // its own action; a date that does not fit is trimmed.
+                  Text(
+                    'Created $created. Last edited $edited.',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppType.meta(scheme),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            AppButton.tertiary(
+              key: ValueKey('draft-continue-${draft.id}'),
+              label: 'Continue',
+              onPressed: onOpen,
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
+            ),
+            PopupMenuButton<String>(
+              key: ValueKey('draft-overflow-${draft.id}'),
+              tooltip: 'More options',
+              color: tokens.card,
+              iconColor: tokens.textSecondary,
+              onSelected: (value) {
+                if (value == 'discard') _discard(context);
+              },
+              itemBuilder: (context) => [
+                PopupMenuItem(
+                  value: 'discard',
+                  child: Text(
+                    'Discard',
+                    key: ValueKey('draft-discard-${draft.id}'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The plans, collapsed by default: one header that says how many, and the
+/// rows inside it.
+class _DraftsSection extends StatefulWidget {
+  const _DraftsSection({required this.drafts, required this.onOpen});
+
+  final List<Journey> drafts;
+  final ValueChanged<Journey> onOpen;
+
+  @override
+  State<_DraftsSection> createState() => _DraftsSectionState();
+}
+
+class _DraftsSectionState extends State<_DraftsSection> {
+  /// Collapsed to start. Plans are parked work; the live trip and the way
+  /// into a new one come first.
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = AppTokens.of(context);
+    final scheme = Theme.of(context).colorScheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          key: const ValueKey('drafts-toggle'),
+          borderRadius: AppRadii.controlRadius,
+          onTap: () => setState(() => _expanded = !_expanded),
+          child: SizedBox(
+            height: 48,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Drafts (${widget.drafts.length})',
+                    style: AppType.label(scheme),
+                  ),
+                ),
+                Icon(
+                  _expanded
+                      ? Icons.expand_less_rounded
+                      : Icons.expand_more_rounded,
+                  size: 20,
+                  color: tokens.textSecondary,
+                ),
+              ],
+            ),
+          ),
+        ),
+        // AnimatedSize, not a fade: the rows are already laid out, and the
+        // section opens in place. Nothing moves on its own, and reduced motion
+        // opens it on the tap.
+        AppMotion.resize(
+          context,
+          child: _expanded
+              ? Column(
+                  children: [
+                    for (final draft in widget.drafts)
+                      _DraftRow(
+                        key: ValueKey('draft-${draft.id}'),
+                        draft: draft,
+                        onOpen: () => widget.onOpen(draft),
+                      ),
+                  ],
+                )
+              : const SizedBox(width: double.infinity),
+        ),
+      ],
+    );
+  }
+}
+
+/// The month header's right-hand reading: how many trips and what they cost.
+///
+/// One line, secondary ink, tabular figures. The count and the sum describe
+/// the SAME group the header titles, so the figure can never disagree with the
+/// cards beneath it.
+class _MonthSummary extends StatelessWidget {
+  const _MonthSummary({
+    super.key,
+    required this.trips,
+    required this.total,
+    required this.currency,
+  });
+
+  final int trips;
+  final double total;
+  final String currency;
+
+  @override
+  Widget build(BuildContext context) {
+    final roles = DesignRoles.of(context);
+    final count = trips == 1 ? '1 trip' : '$trips trips';
+
+    // Scaled, not wrapped: at 1.6x the count and amount together are wider
+    // than the header's trailing slot, and a second line would compete with
+    // the month title.
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 168),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerRight,
+        child: Text(
+          '$count · ${AppFormat.money(total, symbol: currency)}',
+          maxLines: 1,
+          softWrap: false,
+          style: TextStyle(
+            fontFamily: 'Bricolage',
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            fontVariations: const [FontVariation('wght', 500)],
+            color: roles.sub,
+            fontFeatures: AppType.tabularFigures,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A history entry with its route, dates and recorded spend.
+class _JourneyCard extends StatelessWidget {
+  const _JourneyCard({
+    super.key,
+    required this.journey,
+    required this.spent,
+    required this.currency,
+    this.packProgress,
+  });
+
+  final Journey journey;
+  final double spent;
+  final String currency;
+
+  /// The linked pack, or null when the trip has none with items in it.
+  final PackProgress? packProgress;
+
+  /// ONE line: the date range, then the trip's shape as comma-separated
+  /// facts. "N stops" counts WAYPOINTS — the destination is the route's end,
+  /// not somewhere the trip stopped on the way — and appears only from two.
+  ///
+  /// A middle dot between two facts is the meta-string pattern the design
+  /// system bans, and a third line made a two-fact row read as a block.
+  String get _meta {
+    final parts = <String>[
+      if (journey.commute?.mode == CommuteRecordingMode.estimated) 'Estimated',
+      journeyRangeLabel(journey),
+    ];
+    final days = journey.calendarDaySpan();
+    if (days == 2) {
+      // One night away. The word is more useful than "2 days", which reads as
+      // a two-day outing even when the second day is only the drive home.
+      parts.add('Overnight');
+    } else if (days > 2) {
+      // Two or more nights: state the trip's length. "Overnight" over a
+      // five-day tour is the bug this replaced.
+      parts.add('$days days');
+    }
+    final stops = journey.stops
+        .where((stop) => stop.role == JourneyStopRole.waypoint)
+        .length;
+    if (stops >= 2) parts.add('$stops stops');
+    // A shared trip is a fact about the trip, not about one person's share.
+    // The card states the trip total; "your share" belongs to the summary.
+    if (journey.isShared) parts.add('shared');
+    return parts.join(', ');
+  }
+
+  void _open(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => JourneyDetailScreen(journey: journey)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final roles = DesignRoles.of(context);
+    final scheme = Theme.of(context).colorScheme;
+
+    Widget buildCard(VoidCallback onTap) {
+      final cover = journey.coverPhoto;
+      final customTitle = journey.customTitle.trim();
+      return AppCard(
+        color: Colors.transparent,
+        borderColor: Colors.transparent,
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                if (cover != null) ...[
+                  PhotoThumbnail(
+                    key: ValueKey('journey-cover-thumb-${journey.id}'),
+                    photo: cover,
+                    photos: context.read<JourneyProvider>().photos,
+                    width: 56,
+                    height: 56,
+                    borderRadius: BorderRadius.circular(AppSpacing.xs),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (customTitle.isNotEmpty) ...[
+                        Text(
+                          customTitle,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppType.rowTitle(scheme),
+                        ),
+                        const SizedBox(height: AppSpacing.xxs),
+                      ],
+                      RouteStrip(
+                        origin: journey.origin,
+                        destination: journey.destination,
+                        placeFirst: true,
+                        color: roles.primary,
+                        dotDiameter: 8,
+                        lineWidth: 2,
+                        hollowDestination: true,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.xs),
+                Icon(Icons.chevron_right_rounded, size: 20, color: roles.sub),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: Text(
+                    _meta,
+                    style: AppType.meta(scheme).copyWith(color: roles.sub),
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.xs),
+                Flexible(
+                  flex: 2,
+                  child: FittedBox(
+                    alignment: Alignment.topRight,
+                    fit: BoxFit.scaleDown,
+                    child: AmountText(
+                      spent,
+                      key: ValueKey('journey-spent-${journey.id}'),
+                      role: AmountRole.inline,
+                      symbol: currency,
+                      color: roles.text,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (packProgress != null) ...[
+              const SizedBox(height: AppSpacing.xs),
+              _PackProgressLine(
+                key: ValueKey('journey-pack-${journey.id}'),
+                progress: packProgress!,
+                label: 'Pack ${packProgress!.packed}/${packProgress!.total}',
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    if (!AppMotion.enabled(context)) {
+      return buildCard(() => _open(context));
+    }
+
+    // animations 2.2.0 has no `tag` and no reverse duration on OpenContainer;
+    // both arrived in 3.x, which this app cannot take because it would force
+    // material_ui's intl 0.20 upgrade. The card still opens the detail route
+    // over the shared axis, and closing reverses the same 220ms transition.
+    return OpenContainer(
+      transitionDuration: AppMotion.medium,
+      // The closed card is already rounded and drawn by AppCard; clipping it
+      // again would trim its own edge and shift a golden by a few pixels.
+      clipBehavior: Clip.none,
+      // The card owns the tap; OpenContainer's own gesture would be a second
+      // opener on the same tap.
+      tappable: false,
+      closedColor: Colors.transparent,
+      openColor: scheme.surface,
+      middleColor: roles.surface,
+      closedElevation: 0,
+      openElevation: 0,
+      closedShape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+      ),
+      closedBuilder: (context, open) => buildCard(open),
+      openBuilder: (context, _) => JourneyDetailScreen(journey: journey),
+    );
+  }
+}
+
+/// The next trip, richer than a history card: when it starts, and how packed
+/// it is — the two questions a plan answers before it becomes a place.
+class _UpcomingTripCard extends StatelessWidget {
+  const _UpcomingTripCard({
+    super.key,
+    required this.journey,
+    this.packProgress,
+    this.isNext = false,
+    this.onOpened,
+  });
+
+  final Journey journey;
+  final PackProgress? packProgress;
+
+  /// Whether this is the soonest upcoming trip. Only the first card says
+  /// "Next trip"; the rest are still upcoming plans.
+  final bool isNext;
+
+  /// Called as the card opens, before the detail route pushes. The tour uses
+  /// it to advance its step; later cards leave it null.
+  final VoidCallback? onOpened;
+
+  void _open(BuildContext context) {
+    onOpened?.call();
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => JourneyDetailScreen(journey: journey)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final roles = DesignRoles.of(context);
+    final scheme = Theme.of(context).colorScheme;
+
+    final surface = isNext ? scheme.surfaceContainerLow : Colors.transparent;
+    return AppCard(
+      color: surface,
+      borderColor: surface,
+      padding: isNext
+          ? const EdgeInsets.all(AppSpacing.md)
+          : const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+      onTap: () => _open(context),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (journey.customTitle.trim().isNotEmpty) ...[
+            Text(
+              journey.customTitle,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: AppType.rowTitle(scheme),
+            ),
+            const SizedBox(height: AppSpacing.xxs),
+          ],
+          Row(
+            children: [
+              Expanded(
+                child: RouteStrip(
+                  origin: journey.origin,
+                  destination: journey.destination,
+                  placeFirst: true,
+                  color: roles.primary,
+                  dotDiameter: 8,
+                  lineWidth: 2,
+                  hollowDestination: true,
+                ),
+              ),
+              const SizedBox(width: AppSpacing.xs),
+              Icon(Icons.chevron_right_rounded, size: 20, color: roles.sub),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Wrap(
+            spacing: AppSpacing.xs,
+            runSpacing: AppSpacing.xxs,
+            children: [
+              if (isNext)
+                Text(
+                  'Next trip',
+                  style: AppType.label(scheme).copyWith(color: roles.primary),
+                ),
+              Text(_countdownLabel(journey), style: AppType.meta(scheme)),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.xxs),
+          Text(journeyRangeLabel(journey), style: AppType.meta(scheme)),
+          if (packProgress != null) ...[
+            const SizedBox(height: AppSpacing.xs),
+            _PackProgressLine(
+              key: ValueKey('journey-pack-${journey.id}'),
+              progress: packProgress!,
+              label: 'Pack ${packProgress!.packed}/${packProgress!.total}',
+            ),
+          ],
         ],
       ),
     );
   }
 }
 
-/// "4 of 9 packed" on a journey row.
+/// "In 6 days" while the wait is short, the calendar date once it is not.
 ///
-/// A trip's own item list had no ticks and no progress, so a trip that was fully
-/// packed and a trip that had not been started looked identical from the
-/// timeline. This reads the checklist the trip now owns.
+/// A countdown past a couple of months is a number nobody converts; the date
+/// is the more useful statement by then.
+String _countdownLabel(Journey journey) {
+  final start = journey.startTime;
+  final now = clock.now();
+  // Calendar days, not elapsed hours: a countdown is about which DAY the trip
+  // starts, and a 23-hour DST day would otherwise turn "Tomorrow" into
+  // "Today". Building UTC dates from local components keeps the arithmetic
+  // free of DST length changes.
+  final localStart = start.toLocal();
+  final localNow = now.toLocal();
+  final days = DateTime.utc(localStart.year, localStart.month, localStart.day)
+      .difference(DateTime.utc(localNow.year, localNow.month, localNow.day))
+      .inDays;
+  if (days <= 0) return 'Today';
+  if (days == 1) return 'Tomorrow';
+  if (days <= 45) return 'In $days days';
+  return displayDay(start, DateFormat('MMM d'), year: false);
+}
+
+/// "Pack 3/7" over a 3dp bar, shared by a history card and a plan.
 class _PackProgressLine extends StatelessWidget {
-  const _PackProgressLine({required this.progress});
+  const _PackProgressLine({
+    super.key,
+    required this.progress,
+    required this.label,
+  });
 
   final PackProgress progress;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final complete = progress.total > 0 && progress.packed == progress.total;
+    final roles = DesignRoles.of(context);
+    final scheme = Theme.of(context).colorScheme;
 
     return Row(
       children: [
-        Icon(
-          complete ? Icons.check_circle_rounded : Icons.backpack_rounded,
-          size: 14,
-          color: complete
-              ? AppColors.success
-              : theme.colorScheme.onSurfaceVariant,
-        ),
-        const SizedBox(width: AppSpacing.xxs),
-        Text(
-          complete ? 'Packed' : progress.label,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: complete
-                ? AppColors.success
-                : theme.colorScheme.onSurfaceVariant,
-            fontWeight: complete ? FontWeight.w600 : null,
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppType.meta(scheme).copyWith(color: roles.sub),
           ),
         ),
-      ],
-    );
-  }
-}
-
-class _JourneyTile extends StatelessWidget {
-  const _JourneyTile({super.key, required this.journey});
-
-  final Journey journey;
-
-  @override
-  Widget build(BuildContext context) {
-    final start = DateFormat('MMM d, y').format(journey.startTime);
-    final end = journey.endTime != null
-        ? DateFormat('MMM d, y • h:mm a').format(journey.endTime!)
-        : 'In progress';
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final status = journey.status;
-
-    // Where the trip got to. Null when it has no checklist, which is different
-    // from "nothing packed" and is the cue to offer the one-tap pack.
-    final progress = context.watch<ChecklistProvider>().packProgressFor(
-      journey.id,
-    );
-
-    final statusColor = switch (status) {
-      // AppColors rather than literals, so the journey timeline stays in the
-      // warm palette in dark mode too. The old Color(0xFF5C7A52) is the
-      // success green on a light background and disappears on a dark one.
-      JourneyStatus.active => AppColors.success,
-      JourneyStatus.upcoming => AppColors.info,
-      JourneyStatus.completed => colorScheme.onSurfaceVariant,
-    };
-
-    return Column(
-      children: [
-        ListTile(
-          leading: CircleAvatar(
-            backgroundColor: statusColor.withValues(alpha: 0.15),
-            child: Icon(switch (status) {
-              JourneyStatus.active => Icons.navigation_rounded,
-              JourneyStatus.upcoming => Icons.event_rounded,
-              JourneyStatus.completed => Icons.check_circle_rounded,
-            }, color: statusColor),
-          ),
-          title: Text(
-            '${journey.origin} → ${journey.destination}',
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          ),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: AppSpacing.xxs),
-              Row(
-                children: [
-                  Icon(Icons.circle, size: 8, color: statusColor),
-                  const SizedBox(width: AppSpacing.xs),
-                  Text(
-                    status.label,
-                    // `labelMedium` carries the size and the weight already.
-                    // This was a bare `TextStyle` with no role behind it, so it
-                    // discarded the theme's type for this one line.
-                    style: textTheme.labelMedium?.copyWith(
-                      color: statusColor,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-              Text('Started: $start · Ended: $end'),
-              if (progress != null) ...[
-                const SizedBox(height: AppSpacing.xxs),
-                _PackProgressLine(progress: progress),
-              ],
-            ],
-          ),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => JourneyDetailScreen(journey: journey),
+        const SizedBox(width: AppSpacing.xs),
+        Expanded(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              value: progress.fraction.clamp(0.0, 1.0),
+              minHeight: 3,
+              backgroundColor: roles.line,
+              color: roles.primary,
             ),
           ),
         ),
-        const Divider(indent: 72, height: 1),
       ],
     );
   }
 }
 
-/// Adds items to a journey one at a time and shows what is already going.
-///
-/// A list rather than one comma-separated field, because the journey model
-/// always stored a list and the commas bought nothing: there was no way to see
-/// what had been added, and no way to drop one item without retyping the rest.
-class _PackingListEditor extends StatelessWidget {
-  const _PackingListEditor({
-    required this.entryController,
-    required this.items,
-    required this.onAdd,
-    required this.onRemove,
+/// No journeys and no plans: the screen offers the first trip instead of a
+/// sentence about the empty slot.
+class _EmptyTripsCard extends StatelessWidget {
+  const _EmptyTripsCard({
+    required this.places,
+    required this.onPlan,
+    required this.onPlace,
   });
 
-  final TextEditingController entryController;
-  final List<String> items;
-  final VoidCallback onAdd;
-  final ValueChanged<String> onRemove;
+  /// Saved places to suggest, freshest first.
+  final List<Location> places;
+  final VoidCallback onPlan;
+  final ValueChanged<Location> onPlace;
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
+    final roles = DesignRoles.of(context);
+    final scheme = Theme.of(context).colorScheme;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'What are you taking?',
-          style: textTheme.labelLarge?.copyWith(
-            color: colorScheme.onSurfaceVariant,
-            fontWeight: FontWeight.w600,
+    return AppCard(
+      key: const ValueKey('journey-empty'),
+      color: roles.surface,
+      borderColor: roles.line,
+      radius: 20,
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          RouteStrip(
+            origin: 'Home',
+            destination: 'Anywhere',
+            color: roles.primary,
+            lineColor: roles.line,
+            dotDiameter: 8,
+            lineWidth: 2,
+            hollowDestination: true,
           ),
-        ),
-        const SizedBox(height: AppSpacing.xs),
-        TextField(
-          // Stable identity: the hint text changes once the first item is
-          // added, so the field cannot be found by its hint afterwards.
-          key: const ValueKey('journey-item-entry'),
-          controller: entryController,
-          textCapitalization: TextCapitalization.sentences,
-          textInputAction: TextInputAction.done,
-          onSubmitted: (_) => onAdd(),
-          decoration: InputDecoration(
-            hintText: items.isEmpty ? 'Boots, jacket, map' : 'Add another',
-            suffixIcon: IconButton(
-              tooltip: 'Add to the list',
-              icon: const Icon(Icons.add_rounded),
-              onPressed: onAdd,
-            ),
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            'No journeys yet',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppType.rowTitle(scheme).copyWith(color: roles.text),
           ),
-        ),
-        if (items.isNotEmpty) ...[
-          const SizedBox(height: AppSpacing.xs),
-          // A wrapped list of rows, not chips: an item name can be a phrase, and
-          // a chip truncates to fit its pill where a full-width row does not.
-          for (final item in items)
-            Padding(
-              padding: const EdgeInsets.only(bottom: AppSpacing.xxs),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.check_box_outline_blank_rounded,
-                    size: 18,
-                    color: colorScheme.onSurfaceVariant,
+          const SizedBox(height: AppSpacing.sm),
+          AppButton.primary(
+            key: const ValueKey('plan-trip'),
+            label: 'Plan a trip',
+            icon: Icons.route_rounded,
+            fillColor: roles.primary,
+            inkColor: roles.onPrimary,
+            onPressed: onPlan,
+          ),
+          if (places.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.md),
+            Wrap(
+              spacing: AppSpacing.xs,
+              runSpacing: AppSpacing.xs,
+              children: [
+                for (final place in places)
+                  _RecentPlaceChip(
+                    key: ValueKey('trip-empty-place-${place.id}'),
+                    place: place,
+                    onTap: () => onPlace(place),
                   ),
-                  const SizedBox(width: AppSpacing.xs),
-                  Expanded(child: Text(item, style: textTheme.bodyMedium)),
-                  IconButton(
-                    tooltip: 'Remove $item',
-                    // No `visualDensity: compact` here: compact sizes this to
-                    // 40x40, which is under the 48 floor the remove target is
-                    // supposed to clear. The icon stays 18 either way.
-                    icon: const Icon(Icons.close_rounded, size: 18),
-                    onPressed: () => onRemove(item),
-                  ),
-                ],
-              ),
+              ],
             ),
+          ],
         ],
-      ],
+      ),
+    );
+  }
+}
+
+/// One saved place, offered as a starting point for the first trip.
+class _RecentPlaceChip extends StatelessWidget {
+  const _RecentPlaceChip({super.key, required this.place, required this.onTap});
+
+  final Location place;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final roles = DesignRoles.of(context);
+
+    return Material(
+      color: roles.surface2,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  PlaceIcons.resolve(place.icon),
+                  size: 16,
+                  color: roles.sub,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    place.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: 'Bricolage',
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      fontVariations: const [FontVariation('wght', 500)],
+                      color: roles.text,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -41,6 +41,12 @@ class CategoryIcons {
     'nightlife': Icons.nightlife_rounded,
     'kitchen': Icons.kitchen_rounded,
     'table': Icons.table_restaurant_rounded,
+    'fastfood': Icons.fastfood_rounded,
+    'brunch': Icons.brunch_dining_rounded,
+    'takeout': Icons.takeout_dining_rounded,
+    'bento': Icons.bento_rounded,
+    'liquor': Icons.liquor_rounded,
+    'wine': Icons.wine_bar_rounded,
 
     // Home
     'home': Icons.home_rounded,
@@ -54,6 +60,12 @@ class CategoryIcons {
     'garden': Icons.yard_rounded,
     'deck': Icons.deck_rounded,
     'repair': Icons.handyman_rounded,
+    'coffee_maker': Icons.coffee_maker_rounded,
+    'iron': Icons.iron_rounded,
+    'curtains': Icons.curtains_rounded,
+    'blinds': Icons.blinds_rounded,
+    'door': Icons.door_front_door_rounded,
+    'house_siding': Icons.house_siding_rounded,
 
     // Getting around
     'car': Icons.directions_car_rounded,
@@ -68,6 +80,11 @@ class CategoryIcons {
     'motorbike': Icons.two_wheeler_rounded,
     'tram': Icons.tram_rounded,
     'parking': Icons.local_parking_rounded,
+    'scooter': Icons.electric_scooter_rounded,
+    'subway': Icons.subway_rounded,
+    'railway': Icons.directions_railway_rounded,
+    'shuttle': Icons.airport_shuttle_rounded,
+    'commute': Icons.commute_rounded,
 
     // Shopping and money
     'shop': Icons.shopping_bag_rounded,
@@ -86,6 +103,7 @@ class CategoryIcons {
     'price_change': Icons.price_change_rounded,
     'receipt': Icons.receipt_long_rounded,
     'score': Icons.credit_score_rounded,
+    'basket': Icons.shopping_basket_rounded,
 
     // Health
     'hospital': Icons.local_hospital_rounded,
@@ -100,6 +118,9 @@ class CategoryIcons {
     'wellbeing': Icons.self_improvement_rounded,
     'mind': Icons.psychology_rounded,
     'spa': Icons.spa_rounded,
+    'vaccines': Icons.vaccines_rounded,
+    'bloodtype': Icons.bloodtype_rounded,
+    'medical_info': Icons.medical_information_rounded,
 
     // Fun
     'movie': Icons.movie_rounded,
@@ -116,6 +137,10 @@ class CategoryIcons {
     'book': Icons.auto_stories_rounded,
     'art': Icons.palette_rounded,
     'camera': Icons.photo_camera_rounded,
+    'sports_bar': Icons.sports_bar_rounded,
+    'video_library': Icons.video_library_rounded,
+    'library_music': Icons.library_music_rounded,
+    'kayaking': Icons.kayaking_rounded,
 
     // Learning and work
     'work': Icons.work_rounded,
@@ -143,6 +168,16 @@ class CategoryIcons {
     'watch': Icons.watch_rounded,
     'tv': Icons.tv_rounded,
 
+    // Bills and subscriptions
+    'electricity': Icons.bolt_rounded,
+    'water_bill': Icons.water_damage_rounded,
+    'gas_bill': Icons.gas_meter_rounded,
+    'electric_meter': Icons.electric_meter_rounded,
+    'internet': Icons.router_rounded,
+    'subscription': Icons.subscriptions_rounded,
+    'live_tv': Icons.live_tv_rounded,
+    'heating': Icons.heat_pump_rounded,
+
     // Nature and weather
     'park': Icons.park_rounded,
     'forest': Icons.forest_rounded,
@@ -168,7 +203,7 @@ class CategoryIcons {
     'loyalty': Icons.loyalty_rounded,
     'pushpin': Icons.push_pin_rounded,
     'more': Icons.more_horiz_rounded,
-    'auto_awesome': Icons.auto_awesome_rounded,
+    'auto_awesome': Icons.style_rounded,
   };
 
   /// The catalogue arranged into the groups the picker shows.
@@ -192,6 +227,12 @@ class CategoryIcons {
       'nightlife',
       'kitchen',
       'table',
+      'fastfood',
+      'brunch',
+      'takeout',
+      'bento',
+      'liquor',
+      'wine',
     ],
     'Home': [
       'home',
@@ -205,6 +246,12 @@ class CategoryIcons {
       'garden',
       'deck',
       'repair',
+      'coffee_maker',
+      'iron',
+      'curtains',
+      'blinds',
+      'door',
+      'house_siding',
     ],
     'Getting around': [
       'car',
@@ -219,6 +266,11 @@ class CategoryIcons {
       'motorbike',
       'tram',
       'parking',
+      'scooter',
+      'subway',
+      'railway',
+      'shuttle',
+      'commute',
     ],
     'Shopping and money': [
       'shop',
@@ -237,6 +289,7 @@ class CategoryIcons {
       'price_change',
       'receipt',
       'score',
+      'basket',
     ],
     'Health': [
       'hospital',
@@ -251,6 +304,9 @@ class CategoryIcons {
       'wellbeing',
       'mind',
       'spa',
+      'vaccines',
+      'bloodtype',
+      'medical_info',
     ],
     'Fun': [
       'movie',
@@ -267,6 +323,10 @@ class CategoryIcons {
       'book',
       'art',
       'camera',
+      'sports_bar',
+      'video_library',
+      'library_music',
+      'kayaking',
     ],
     'Learning and work': [
       'work',
@@ -293,6 +353,16 @@ class CategoryIcons {
       'memory',
       'watch',
       'tv',
+    ],
+    'Bills and subscriptions': [
+      'electricity',
+      'water_bill',
+      'gas_bill',
+      'electric_meter',
+      'internet',
+      'subscription',
+      'live_tv',
+      'heating',
     ],
     'Nature and weather': [
       'park',
@@ -323,14 +393,14 @@ class CategoryIcons {
     ],
   };
 
-  /// The glyph for [key], or the generic sparkle.
+  /// The glyph for [key], or the generic category icon.
   ///
   /// Never null and never throwing, for the same reason [PlaceIcons.resolve] is
   /// not: every record written before a key existed, and every key this build
   /// does not know, has to draw SOMETHING.
   static IconData resolve(String? key) {
-    if (key == null) return Icons.auto_awesome_rounded;
-    return catalogue[key] ?? Icons.auto_awesome_rounded;
+    if (key == null) return Icons.style_rounded;
+    return catalogue[key] ?? Icons.style_rounded;
   }
 
   /// Whether [key] is one this build knows.
@@ -414,12 +484,52 @@ class CategoryColours {
     0xFF7C6F64, // bark -- Gruvbox dark_foreground
     0xFF6B8E4E, // fern
     0xFFA05A7A, // plum
+    0xFFC99A3E, // saffron
+    0xFFC56B52, // terracotta
+    0xFFA66A3F, // cinnamon
+    0xFFE09B7A, // apricot
+    0xFF8A4B62, // wine
+    0xFFB0745A, // copper
+    0xFF6FA394, // mint
+    0xFF4E6E8E, // cobalt
+    0xFF5A7D6E, // spruce
+    0xFF8B6FA8, // lilac
+    0xFF6E8FA3, // mist
+    0xFF8E7CC3, // iris
   ];
+
+  /// The one colour that sits on the cool side by PALETTE, not by hue.
+  ///
+  /// The owner's palette names the cool set as teal, blue, green, violet and
+  /// sand. Sand is this built-in value — the colour the Other expense category
+  /// wears — and it measures about 36° of hue, so [isWarm] files it with amber
+  /// and clay. Before this exception the income picker therefore offered no
+  /// sand at all, because the family filter in [availableFor] ran on the wheel
+  /// alone. The wheel is a heuristic; the palette is the decision.
+  ///
+  /// This is a DELIBERATE exception and it covers this one value only: the
+  /// taupe [swatches] and the stone/taupe neutral stay warm. Expense keeps sand
+  /// as well — it is warm, so [belongsTo] said yes there before this and still
+  /// does, and the warm side must not lose a colour it already offers.
+  static const int sand = 0xFF9E8B6E;
 
   /// The colours still available for a NEW category of [kind].
   ///
-  /// Two colours are withheld, and both for the same reason: a category is
-  /// identified by its colour on a chart, in a legend and in a list, so two
+  /// INCOME IS COOL, EXPENSE IS WARM. The two directions of money are different
+  /// things on a chart, and the picker is where that distinction starts: an
+  /// income category is offered teal, blue, green and violet-family choices,
+  /// while an expense category is offered the amber/orange/red/brick family.
+  /// A picker that mixed them meant a legend could no longer say which side of
+  /// the ledger a colour belonged to without reading every name.
+  ///
+  /// Family is decided by [belongsTo], which has exactly one deliberate
+  /// exception: [sand] is offered to income as well even though its hue is warm,
+  /// because the owner's palette puts it in the cool set. Expense is unaffected:
+  /// sand was warm before and is warm still, and it stays withheld there only
+  /// because the Other category already wears it.
+  ///
+  /// Two colours are withheld as well, and both for the same reason: a category
+  /// is identified by its colour on a chart, in a legend and in a list, so two
   /// categories sharing one is two things a person cannot tell apart.
   ///
   ///  - Anything already used by a BUILT-IN category of this kind. The nine
@@ -432,32 +542,19 @@ class CategoryColours {
   ///    "Refund" on each, and forcing them apart would be inventing a rule the
   ///    user did not ask for.
   ///
-  /// THE POOL IS [swatches] PLUS EVERY BUILT-IN COLOUR, ON BOTH SIDES.
-  ///
-  /// It used to be [swatches] alone, and the built-in colours have zero
-  /// intersection with that list. So `used` was assembled out of values the
-  /// pool could never contain, the filter removed nothing, and the income and
-  /// expense colour grids came out pixel-identical while the Kind control above
-  /// them changed — the per-kind rule existed, was documented, and was
-  /// unreachable. Withholding has to be able to withhold something, which means
+  /// THE POOL IS [swatches] PLUS EVERY BUILT-IN COLOUR, ON BOTH SIDES, THEN
+  /// FILTERED BY FAMILY. Withholding has to be able to withhold something, so
   /// the things being withheld have to be on offer in the first place.
   ///
-  /// An income colour is therefore offered on the expense side and vice versa.
-  /// They are never in the same chart, and that is exactly the distinction the
-  /// second bullet is making. Cross-kind LISTS are where that trade shows:
-  /// transaction search, a CSV export and a place's breakdown put both kinds
-  /// in one row of results, so an expense custom can sit there wearing the
-  /// hue that labels Salary. It was accepted because every row states its own
-  /// kind in words and the two never share a chart — withholding the other
-  /// side's hues would break the sharing the bullet above deliberately allows.
-  ///
-  /// ORDERED, and the order is part of the contract: the hand-picked [swatches]
-  /// come first and the opposite kind's built-in hues last, so the first
-  /// colour offered in a cross-kind list is never one that already belongs to
-  /// a built-in category somewhere else on the screen.
+  /// ORDERED, and the order is part of the contract: the hand-picked
+  /// [swatches] come first and the opposite kind's built-in hues last, so the
+  /// first colour offered in a cross-kind list is never one that already
+  /// belongs to a built-in category somewhere else on the screen.
   ///
   /// Editing an existing category keeps its current colour available, otherwise
-  /// opening it and saving would silently move it to a different colour.
+  /// opening it and saving would silently move it to a different colour. That
+  /// exception is deliberate and includes a colour outside the family: a record
+  /// written before this rule existed is never recoloured by it.
   ///
   /// De-duplicated, in that order: a value that is both a swatch and a
   /// built-in is one colour, not the same colour twice.
@@ -489,6 +586,9 @@ class CategoryColours {
 
     final available = <int>[];
     void offer(int value) {
+      // Family first: the picker's two grids must say something different just
+      // by being the income grid and the expense grid.
+      if (!belongsTo(value, kind) && value != keepColour) return;
       if (used.contains(value) || available.contains(value)) return;
       available.add(value);
     }
@@ -504,6 +604,61 @@ class CategoryColours {
       offer(hue);
     }
     return available;
+  }
+
+  /// Whether [value] sits on [kind]'s side of the colour wheel.
+  ///
+  /// Warm is the amber-to-red band — roughly amber 37°, orange 27°, red 3°,
+  /// brick 10°, coral 6°, clay 27°, honey 38°, and the taupes/sands that sit
+  /// between them. The wheel is cut at 50° and 330°: olive and moss (about
+  /// 70–75°) are green-family and therefore cool, while pink, plum and rose
+  /// (330–350°) are red-family and therefore warm.
+  ///
+  /// HUE ONLY, with no saturation gate: a muted taupe is still warm even
+  /// though it is too grey to read as orange. The chart-gap rule that cares
+  /// about saturated red is separate — see `CategoryBar`.
+  ///
+  /// [sand] is warm by this measure and stays warm here; its placement on the
+  /// income side is a palette decision made in [belongsTo], not a hue claim.
+  static bool isWarm(int value) {
+    final hue = HSLColor.fromColor(Color(value)).hue;
+    return hue <= 50 || hue >= 330;
+  }
+
+  /// The inverse of [isWarm], named for the call sites that think in kinds.
+  static bool isCool(int value) => !isWarm(value);
+
+  /// Whether [value] belongs on [kind]'s side of the palette.
+  ///
+  /// One exception to the hue split: [sand] answers yes to BOTH kinds. It is
+  /// warm on the wheel, which is why expense has always accepted it, but the
+  /// owner's cool set names it too, so income must accept it as well. Written
+  /// as a named case rather than by widening the wheel, so the exception cannot
+  /// leak onto any other taupe.
+  static bool belongsTo(int value, CategoryKind kind) {
+    if (value == sand) return true;
+    return kind == CategoryKind.expense ? isWarm(value) : isCool(value);
+  }
+
+  /// The colour a NEW category of [kind] starts on, from its own family.
+  ///
+  /// A new income category used to start on the generic warm taupe, which is
+  /// the one colour the family rule says it must not wear. This picks the first
+  /// still-unused colour of the right family, so the swatch grid opens with a
+  /// real choice already selected.
+  static int defaultFor({
+    required CategoryKind kind,
+    Iterable<CustomCategory> existing = const [],
+  }) {
+    final available = availableFor(kind: kind, existing: existing);
+    if (available.isNotEmpty) return available.first;
+
+    // Everything in the family is already used. Still stay in the family; the
+    // duplicate is better than handing an income category an expense colour.
+    for (final value in swatches) {
+      if (belongsTo(value, kind)) return value;
+    }
+    return kind == CategoryKind.income ? 0xFF7DAEA3 : 0xFFD8A657;
   }
 
   /// What a colour is called, so it is identified by a word rather than by
@@ -527,6 +682,16 @@ class CategoryColours {
     if (authored != null) return authored;
     return _hueName(value);
   }
+
+  /// Whether [value] has an authored name rather than falling back to its hue.
+  ///
+  /// The family rule means the union of the two pickers is no longer every
+  /// named colour — the warm built-in on the expense side is withheld there,
+  /// and the cool one on the income side is withheld there — so the old
+  /// "count equals the vocabulary" assertion no longer describes the pool.
+  /// What must still hold is that nothing OFFERED falls through to a made-up
+  /// hue name.
+  static bool isNamed(int value) => _names.containsKey(value);
 
   /// How many colours the vocabulary names outright.
   ///
@@ -564,6 +729,18 @@ class CategoryColours {
     0xFF7C6F64: 'bark',
     0xFF6B8E4E: 'fern',
     0xFFA05A7A: 'plum',
+    0xFFC99A3E: 'saffron',
+    0xFFC56B52: 'terracotta',
+    0xFFA66A3F: 'cinnamon',
+    0xFFE09B7A: 'apricot',
+    0xFF8A4B62: 'wine',
+    0xFFB0745A: 'copper',
+    0xFF6FA394: 'mint',
+    0xFF4E6E8E: 'cobalt',
+    0xFF5A7D6E: 'spruce',
+    0xFF8B6FA8: 'lilac',
+    0xFF6E8FA3: 'mist',
+    0xFF8E7CC3: 'iris',
     // The built-ins, both sides. None of these answers to a swatch's name, so
     // the two vocabularies do not collide once they share a grid.
     0xFFA6712B: 'ochre', // Food

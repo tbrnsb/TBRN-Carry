@@ -60,7 +60,7 @@ void main() {
         await settleUi(tester);
 
         expect(find.text('SPEND'), findsOneWidget);
-        expect(find.text('1 of 2 · Spending'), findsOneWidget);
+        expect(find.text('1 of 2, Spending'), findsOneWidget);
 
         await tester.fling(
           find.byKey(const ValueKey('swipe-gesture-area')),
@@ -69,7 +69,7 @@ void main() {
         );
         await settleUi(tester);
         expect(find.text('INCOME'), findsOneWidget);
-        expect(find.text('2 of 2 · Income'), findsOneWidget);
+        expect(find.text('2 of 2, Income'), findsOneWidget);
 
         await tester.fling(
           find.byKey(const ValueKey('swipe-gesture-area')),
@@ -113,7 +113,7 @@ void main() {
       await settleUi(tester);
 
       // So it does not depend on recognising a row of pips.
-      expect(find.text('1 of 2 · Spending'), findsOneWidget);
+      expect(find.text('1 of 2, Spending'), findsOneWidget);
     });
   });
 
@@ -229,6 +229,95 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('swipe-dot-1')));
       await settleUi(tester);
       expect(find.bySemanticsLabel('Page 2'), findsOneWidget);
+    });
+  });
+
+  group('the index survives the page list shrinking', () {
+    // THE REPORTED CRASH.
+    //
+    // "RangeError (length): Invalid value: Only valid value is 0: 1" — the
+    // user's actual error. `_breakdownPages` drops a page when the type filter
+    // excludes it, but the pager's index is state that survives the rebuild:
+    // sitting on page 2 of [Spending, Income] and selecting the Income filter
+    // leaves ONE page under an index of 1, and `build` indexes `pages[1]`.
+    testWidgets('2 pages, swipe to page 2, rebuild with 1 page', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      await tester.pumpWidget(
+        _host(
+          const SwipePages(
+            labels: ['Spending', 'Income'],
+            pages: [Text('SPEND'), Text('INCOME')],
+          ),
+        ),
+      );
+      await settleUi(tester);
+
+      await tester.fling(
+        find.byKey(const ValueKey('swipe-gesture-area')),
+        const Offset(-220, 0),
+        900,
+      );
+      await settleUi(tester);
+      expect(find.text('INCOME'), findsOneWidget, reason: 'setup: on page 2');
+
+      // The filter drops the Spending page: one page remains, index still 1.
+      await tester.pumpWidget(
+        _host(const SwipePages(labels: ['Spending'], pages: [Text('SPEND')])),
+      );
+      await settleUi(tester);
+
+      expect(
+        tester.takeException(),
+        isNull,
+        reason: 'the pager indexed a page that no longer exists (B1 crash)',
+      );
+      expect(find.text('SPEND'), findsOneWidget);
+      // One page, no pager furniture: a dot row with one dot and a count that
+      // always reads "1 of 1" is decoration around a fact the page itself
+      // states. The page survives with the right content — that is the B1
+      // claim — and says which page it is in its own label.
+      expect(find.text('SPEND'), findsOneWidget);
+      expect(find.textContaining('1 of 1'), findsNothing);
+    });
+
+    testWidgets('2 pages -> 0 pages -> 2 pages, no exception', (tester) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      await tester.pumpWidget(
+        _host(
+          const SwipePages(
+            labels: ['Spending', 'Income'],
+            pages: [Text('SPEND'), Text('INCOME')],
+          ),
+        ),
+      );
+      await settleUi(tester);
+
+      await tester.fling(
+        find.byKey(const ValueKey('swipe-gesture-area')),
+        const Offset(-220, 0),
+        900,
+      );
+      await settleUi(tester);
+
+      await tester.pumpWidget(_host(const SwipePages(pages: [])));
+      await settleUi(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(SwipePages), findsOneWidget);
+
+      await tester.pumpWidget(
+        _host(
+          const SwipePages(
+            labels: ['Spending', 'Income'],
+            pages: [Text('SPEND'), Text('INCOME')],
+          ),
+        ),
+      );
+      await settleUi(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('SPEND'), findsOneWidget);
+      expect(find.textContaining('1 of 2'), findsOneWidget);
     });
   });
 

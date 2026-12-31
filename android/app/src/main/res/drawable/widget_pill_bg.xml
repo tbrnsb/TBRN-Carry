@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The selected filter pill's fill: a 16 dp rounded rectangle. The white is
+     a tint base only; TbrnGraphWidgetProvider calls ImageView.setColorFilter
+     with the theme's primary role, so no literal theme colour lives here. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@android:color/white" />
+    <corners android:radius="16dp" />
+</shape>

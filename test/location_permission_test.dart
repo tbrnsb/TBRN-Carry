@@ -12,7 +12,7 @@ import 'visual_smoke_test.dart' show initTestStorage;
 /// called `LocationProvider.initialize()` on startup and that method read a GPS
 /// fix as part of loading the saved places. It was verified on a real device
 /// (Android 16): with location revoked, a cold launch put
-/// "Allow TBRN Companion to access this device's location?" on screen before
+/// "Allow TBRN Carry to access this device's location?" on screen before
 /// anything in the app had been touched.
 ///
 /// That is the first thing the app ever says to a new user, and it is asking

@@ -72,6 +72,26 @@ void main() {
     // lock held, which deadlocks every later test in the file. Calling the
     // provider inside runAsync keeps every Hive write in real async.
 
+    testWidgets(
+      'unpacked filter hides checked items without changing order or saved progress',
+      (t) async {
+        usePhoneLayout(t, TestViewports.phoneSmall);
+        final provider = await _seed(t);
+        await t.pumpWidget(_app(provider));
+        await settleUi(t);
+        final toggle = find.byKey(const ValueKey('pack-unchecked'));
+        await t.tap(toggle);
+        await settleUi(t);
+        expect(find.text('Boots'), findsNothing);
+        expect(find.text('Jacket'), findsOneWidget);
+        expect(find.text('1 of 3 items checked'), findsOneWidget);
+        await t.tap(toggle);
+        await settleUi(t);
+        expect(find.text('Boots'), findsOneWidget);
+        expect(provider.checklists.single.checkedCount, 1);
+      },
+    );
+
     testWidgets('a rename through the provider updates the open screen', (
       tester,
     ) async {
@@ -140,9 +160,9 @@ void main() {
         await tester.pumpWidget(_app(provider));
         await settleUi(tester);
 
-        // Icon-only control: the tooltip is its accessible name, and it had
-        // none, so a screen reader heard "button" and nothing else.
-        expect(find.byTooltip('Delete item'), findsWidgets);
+        // Each row carries a named overflow rather than a bare red delete
+        // icon; the row actions live behind it.
+        expect(find.byTooltip('Item actions'), findsWidgets);
 
         final map = checklist.items.firstWhere((i) => i.name == 'Map');
 
@@ -220,7 +240,7 @@ void main() {
       await tester.pumpWidget(_app(provider));
       await settleUi(tester);
 
-      await tester.tap(find.byType(PopupMenuButton<String>));
+      await tester.tap(find.byTooltip('Show menu'));
       await settleUi(tester);
 
       expect(find.text('Rename'), findsOneWidget);
@@ -235,9 +255,12 @@ void main() {
       });
       await settleUi(tester);
 
-      await tester.tapAt(const Offset(200, 300));
+      // Bottom-left, well clear of the taller overflow: the menu now also
+      // holds New group and Merge, so the old (200, 300) point landed on an
+      // entry instead of the scrim.
+      await tester.tapAt(const Offset(30, 850));
       await settleUi(tester);
-      await tester.tap(find.byType(PopupMenuButton<String>));
+      await tester.tap(find.byTooltip('Show menu'));
       await settleUi(tester);
 
       expect(find.text('Clear packed items'), findsNothing);
@@ -253,7 +276,7 @@ void main() {
       await tester.pumpWidget(_app(provider));
       await settleUi(tester);
 
-      await tester.tap(find.byType(PopupMenuButton<String>));
+      await tester.tap(find.byTooltip('Show menu'));
       await settleUi(tester);
       await tester.tap(
         find.widgetWithText(PopupMenuItem<String>, 'Uncheck all'),
@@ -281,7 +304,7 @@ void main() {
       await settleUi(tester);
 
       // "Boots" is checked in the seed, so the action is offered.
-      await tester.tap(find.byType(PopupMenuButton<String>));
+      await tester.tap(find.byTooltip('Show menu'));
       await settleUi(tester);
       await tester.tap(
         find.widgetWithText(PopupMenuItem<String>, 'Clear packed items'),

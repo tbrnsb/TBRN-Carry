@@ -9,10 +9,12 @@ import 'package:daily_companion/providers/journey_provider.dart';
 import 'package:daily_companion/providers/location_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
+import 'package:daily_companion/screens/checklists/add_checklist_screen.dart';
 import 'package:daily_companion/screens/checklists/checklists_screen.dart';
 import 'package:daily_companion/screens/journeys/journeys_screen.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/widgets/app_motion.dart';
 
 import 'test_viewports.dart';
 import 'visual_smoke_test.dart' show initTestStorage;
@@ -62,7 +64,7 @@ void main() {
 
     test('adds nothing the trip did not itself list', () async {
       // The build seeded a list from a keyword match on the destination, so a
-      // trip called "SmatErr" matched nothing and got the same generic eight
+      // trip called "Riverside" matched nothing and got the same generic eight
       // items every other unrecognised name got. Those guesses were the first
       // thing on the Pack tab and pushed the trip's real list below the fold,
       // which read as the list not existing.
@@ -129,7 +131,7 @@ void main() {
 
     test('the items become a checklist the trip owns', () async {
       final journey = await journeys.startJourney(
-        destination: 'SmatErr',
+        destination: 'Riverside',
         origin: 'Home',
         items: ['Boots', 'Jacket', 'Passport'],
         checklists: checklists,
@@ -150,7 +152,7 @@ void main() {
       // trip" -- telling the user they had packed when they had never been able
       // to tick anything.
       final journey = await journeys.startJourney(
-        destination: 'SmatErr',
+        destination: 'Riverside',
         origin: 'Home',
         items: ['Boots'],
         checklists: checklists,
@@ -162,7 +164,7 @@ void main() {
 
     test('the items are tickable, which is the whole point', () async {
       final journey = await journeys.startJourney(
-        destination: 'SmatErr',
+        destination: 'Riverside',
         origin: 'Home',
         items: ['Boots', 'Jacket'],
         checklists: checklists,
@@ -199,7 +201,7 @@ void main() {
       'packing for the same trip again does not make a second list',
       () async {
         final journey = await journeys.startJourney(
-          destination: 'SmatErr',
+          destination: 'Riverside',
           origin: 'Home',
           items: ['Boots'],
           checklists: checklists,
@@ -242,7 +244,7 @@ void main() {
       await journeys.initialize();
 
       final journey = await journeys.startJourney(
-        destination: 'SmatErr',
+        destination: 'Riverside',
         origin: 'Home',
         isSolo: true,
       );
@@ -268,7 +270,7 @@ void main() {
       await journeys.initialize();
 
       final journey = await journeys.startJourney(
-        destination: 'SmatErr',
+        destination: 'Riverside',
         origin: 'Home',
         isSolo: true,
       );
@@ -288,7 +290,7 @@ void main() {
       await journeys.initialize();
 
       final journey = await journeys.startJourney(
-        destination: 'SmatErr',
+        destination: 'Riverside',
         origin: 'Home',
         isSolo: true,
       );
@@ -309,7 +311,7 @@ void main() {
       await journeys.initialize();
 
       final journey = await journeys.startJourney(
-        destination: 'SmatErr',
+        destination: 'Riverside',
         origin: 'Home',
       );
       await journeys.addParticipant(journey.id, 'Raj');
@@ -334,7 +336,7 @@ void main() {
       await journeys.initialize();
 
       final journey = await journeys.startJourney(
-        destination: 'SmatErr',
+        destination: 'Riverside',
         origin: 'Home',
       );
 
@@ -355,7 +357,7 @@ void main() {
       await journeys.initialize();
 
       final journey = await journeys.startJourney(
-        destination: 'SmatErr',
+        destination: 'Riverside',
         origin: 'Home',
         isSolo: true,
       );
@@ -595,7 +597,11 @@ void main() {
       await settleUi(tester);
 
       expect(find.text('For Pokhara'), findsNothing);
-      expect(find.text('No checklists yet'), findsOneWidget);
+      expect(
+        find.text('Boots'),
+        findsOneWidget,
+        reason: 'the example row is dimmed, not a real pack',
+      );
     });
 
     testWidgets("the trip's own checklist is visible without scrolling to it", (
@@ -628,21 +634,13 @@ void main() {
       await tester.pumpWidget(appOf(p, const ChecklistsScreen()));
       await settleUi(tester);
 
-      expect(find.text('Your checklists'), findsOneWidget);
+      expect(find.text('Your packs'), findsOneWidget);
       expect(find.text('Pack for Pokhara'), findsOneWidget);
 
-      // The user's own list comes FIRST, the context card second. They used to
-      // be the other way round, so someone who had packed a dozen things into a
-      // journey scrolled past decoration before finding their own list and
-      // concluded it was missing. It was never missing; it was below the fold.
-      //
-      // `first` is deliberate. A reversal renders the card twice rather than
-      // moving it, so `findsOneWidget` here would fail on the symptom and hide
-      // the cause. Comparing positions of the FIRST match states the rule
-      // directly: the user's heading is above the card, and the card is above
-      // nothing that matters.
-      final userHeading = tester.getTopLeft(find.text('Your checklists'));
+      // The everyday shortcut heads the screen. Keep the first trip visible.
+      final userHeading = tester.getTopLeft(find.text('Your packs'));
       final packRow = tester.getTopLeft(find.text('Pack for Pokhara'));
+      expect(packRow.dy, lessThan(_tall.height));
       final contextCard = tester.getTopLeft(
         find.text('Everyday Essentials').first,
       );
@@ -652,14 +650,10 @@ void main() {
         lessThan(packRow.dy),
         reason: 'the heading must sit above the row it introduces',
       );
-      expect(
-        userHeading.dy,
-        lessThan(contextCard.dy),
-        reason: "the user's own list is not below a context card",
-      );
+      expect(contextCard.dy, lessThan(userHeading.dy));
     });
 
-    testWidgets('the Journeys timeline shows where a trip got to', (
+    testWidgets('the trip screen shows where a pack got to, not the list', (
       tester,
     ) async {
       usePhoneLayout(tester, _tall);
@@ -668,7 +662,9 @@ void main() {
       await tester.pumpWidget(appOf(p, const JourneysScreen()));
       await settleUi(tester);
 
-      // No checklist yet, so no progress line — the cue is the pack button.
+      // The Trips screen states the trip; how far the pack got is the trip's
+      // own fact, so neither before nor after a checklist exists does the
+      // list carry a progress line.
       expect(find.text('of 1 packed'), findsNothing);
 
       await tester.runAsync(() async {
@@ -682,7 +678,164 @@ void main() {
       });
       await settleUi(tester);
 
-      expect(find.text('0 of 1 packed'), findsOneWidget);
+      expect(
+        find.text('of 1 packed'),
+        findsNothing,
+        reason: 'a pack count is a fact of the trip screen, not the list',
+      );
+
+      // The trip's own screen states it as the Pack leader's count.
+      await tester.tap(find.byKey(const ValueKey('open-journey')));
+      await settleUi(tester);
+      expect(find.text('0/1'), findsOneWidget);
+    });
+
+    testWidgets(
+      'Everyday Essentials alone leaves a single action to start a pack',
+      (tester) async {
+        usePhoneLayout(tester, _tall);
+        final p = await seedProviders(tester);
+        await tester.runAsync(
+          () => p.checklists.addChecklist(
+            Checklist(
+              name: 'Everyday Essentials',
+              description: '',
+              isEverydayEssentials: true,
+            ),
+          ),
+        );
+        await tester.pumpWidget(appOf(p, const ChecklistsScreen()));
+        await settleUi(tester);
+        expect(find.text('Your packs'), findsNothing);
+        expect(find.text('Make a list for your next trip.'), findsOneWidget);
+        expect(find.text('New pack'), findsOneWidget);
+      },
+    );
+
+    testWidgets('the empty state speaks in pack words', (tester) async {
+      usePhoneLayout(tester, _tall);
+
+      final p = await seedProviders(tester);
+      await tester.pumpWidget(appOf(p, const ChecklistsScreen()));
+      await settleUi(tester);
+
+      // Three ghost rows with empty checkboxes: an empty pack looks like the
+      // list it will become, dimmed so it is never read as data.
+      expect(find.text('Boots'), findsOneWidget);
+      expect(find.text('Charger'), findsOneWidget);
+      expect(find.text('Passport'), findsOneWidget);
+      expect(
+        find.byIcon(Icons.check_box_outline_blank_rounded),
+        findsNWidgets(3),
+      );
+      expect(find.text('Make a list for your next trip.'), findsOneWidget);
+      expect(find.text('New pack'), findsWidgets);
+      expect(find.textContaining('checklist'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('an empty pack shows its count and an empty bar', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, _tall);
+
+      final p = await seedProviders(tester);
+      await tester.runAsync(() async {
+        await p.checklists.addChecklist(
+          Checklist(name: 'Day bag', description: ''),
+        );
+      });
+      await tester.pumpWidget(appOf(p, const ChecklistsScreen()));
+      await settleUi(tester);
+
+      expect(find.text('No items yet'), findsOneWidget);
+      expect(find.text('0/0'), findsNothing);
+      final name = tester.getRect(find.text('Day bag'));
+      final meta = tester.getRect(find.text('No items yet'));
+      expect(meta.top, greaterThan(name.bottom));
+      expect(meta.left, closeTo(name.left, 1));
+      expect(find.textContaining('left to pack'), findsNothing);
+      final bar = tester.widget<AppProgressBar>(
+        find.byWidgetPredicate((w) => w is AppProgressBar && w.minHeight == 4),
+      );
+      expect(bar.value, 0);
+      expect(bar.minHeight, 4, reason: 'the pack bar is thin');
+      expect(
+        tester
+            .getSize(find.byWidgetPredicate((w) => w is AppProgressBar))
+            .height,
+        lessThanOrEqualTo(6),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a pack with items keeps its n/m count', (tester) async {
+      usePhoneLayout(tester, _tall);
+
+      final p = await seedProviders(tester);
+      await tester.runAsync(() async {
+        final pack = Checklist(id: 'pack-1', name: 'Day bag', description: '');
+        await p.checklists.addChecklist(pack);
+        await p.checklists.addItemByName('pack-1', 'Boots');
+        await p.checklists.addItemByName('pack-1', 'Jacket');
+        // The items were created with their own ids; the pack's own list is
+        // the source of truth for them.
+        final item = p.checklists.regularChecklists
+            .firstWhere((c) => c.id == 'pack-1')
+            .items
+            .firstWhere((i) => i.name == 'Boots');
+        await p.checklists.toggleItem(item.id);
+      });
+      await tester.pumpWidget(appOf(p, const ChecklistsScreen()));
+      await settleUi(tester);
+
+      expect(find.text('1/2 packed'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the pack editor always offers Everyday Essentials', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, _tall);
+
+      final p = await seedProviders(tester);
+      await tester.pumpWidget(
+        appOf(p, const AddChecklistScreen(journeyId: 'trip-1')),
+      );
+      await settleUi(tester);
+
+      // No presets: no section, and no sentence telling the reader to go
+      // make one.
+      expect(find.text('Start from a template'), findsOneWidget);
+      expect(find.text('Everyday Essentials'), findsOneWidget);
+      expect(find.textContaining('No saved presets'), findsNothing);
+      // The add field is the empty state: no count or helper sentence.
+      expect(find.widgetWithText(TextField, 'Add an item'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the design-final editor has no description disclosure', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, _tall);
+
+      final p = await seedProviders(tester);
+      await tester.pumpWidget(
+        appOf(p, const AddChecklistScreen(journeyId: 'trip-1')),
+      );
+      await settleUi(tester);
+
+      // The mock has no description block. The controller is still owned so an
+      // edit preserves the stored value, but nothing is drawn for it.
+      expect(find.text('Add description'), findsNothing);
+      expect(find.byKey(const ValueKey('pack-description')), findsNothing);
+      expect(
+        tester
+            .widgetList<TextField>(find.byType(TextField))
+            .where((f) => f.decoration?.labelText == 'Description'),
+        isEmpty,
+      );
+      expect(tester.takeException(), isNull);
     });
   });
 }

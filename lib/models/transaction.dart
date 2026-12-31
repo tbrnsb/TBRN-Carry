@@ -1,5 +1,7 @@
 import 'package:uuid/uuid.dart';
 
+import 'currency.dart';
+import 'payment_purpose.dart';
 import 'expense_category_meta.dart';
 
 enum TransactionType { expense, income }
@@ -45,14 +47,42 @@ extension TransactionTypeX on TransactionType {
 /// possibility of creating one by accident.
 sealed class Transaction {
   final String id;
-  final double amount;
+  final int amountInMinorUnits;
+
+  double get amount => amountInMinorUnits / 100;
+
+  final Currency? _currency;
+
+  /// Stored currency, or a recognised mark carried by a legacy row.
+  Currency? get currency => _currency ?? CurrencyX.fromSymbol(displaySymbol);
+
+  Currency currencyOr(Currency fallback) => currency ?? fallback;
+
+  String currencySymbolOr(String fallback) =>
+      currency?.symbol ?? displaySymbol ?? fallback;
+
   final TransactionType type;
   final String description;
   final String? customCategoryName;
 
+  /// The STABLE id of the custom category this row belongs to, when it has one.
+  ///
+  /// Added after the name snapshot, so every record written before it existed
+  /// has no id and must keep loading. [customCategoryName] remains the snapshot
+  /// shown when the category has since been deleted; the id is what lets a
+  /// rename follow history without rewriting every row.
+  ///
+  /// Null for a built-in category and for every legacy record until the
+  /// one-time migration maps its name to a category.
+  final String? customCategoryId;
+
   /// Null when it was never recorded, which is the case for every record
   /// written before this field existed.
   final PaymentMethod? paymentMethod;
+
+  /// The original mark on a legacy row. New rows store the currency code.
+  final String? displaySymbol;
+
   final DateTime date;
   final DateTime createdAt;
 
@@ -68,6 +98,20 @@ sealed class Transaction {
   /// Null is the normal state, and it is null on every record written before
   /// this field existed — so existing data loads unchanged with no migration.
   final DateTime? deletedAt;
+
+  /// When this record was archived, or null when it is in the live ledger.
+  ///
+  /// ARCHIVE, NOT DELETE. An archived row is still on disk and still in the
+  /// trash-inclusive trip settlement; it is simply hidden from every live list,
+  /// total, chart, search and widget. Null is the normal state, and it is null on
+  /// every record written before this field existed — so existing data loads
+  /// unchanged with no migration.
+  ///
+  /// A separate flag from [deletedAt] rather than a third "archived" subclass,
+  /// for the same reason the trash flag lives on the base class: the record is
+  /// still an expense or an income, and only the app's decision to show it
+  /// changed.
+  final DateTime? archivedAt;
 
   /// Where this happened, and which saved place it belongs to.
   ///
@@ -97,7 +141,7 @@ sealed class Transaction {
   /// before a taxi fare could be recorded, and the taxi fare is exactly the
   /// thing someone wants to write down while standing at the rank.
   ///
-  /// It is what makes "what did getting to SmatErr cost" answerable: the travel
+  /// It is what makes "what did getting to Riverside cost" answerable: the travel
   /// expenses carrying this label add up to a trip's total, which a category
   /// total alone cannot tell you.
   ///
@@ -129,13 +173,20 @@ sealed class Transaction {
   /// Whether this record is in the trash.
   bool get isDeleted => deletedAt != null;
 
+  /// Whether this record is archived: still on disk, hidden from the ledger.
+  bool get isArchived => archivedAt != null;
+
   Transaction({
     String? id,
-    required this.amount,
+    required double amount,
+    int? amountInMinorUnits,
+    Currency? currency,
     required this.type,
     required this.description,
     this.customCategoryName,
+    this.customCategoryId,
     this.paymentMethod,
+    this.displaySymbol,
     this.locationId,
     this.destinationLabel,
     this.latitude,
@@ -144,7 +195,11 @@ sealed class Transaction {
     DateTime? date,
     DateTime? createdAt,
     this.deletedAt,
-  }) : id = id ?? const Uuid().v4(),
+    this.archivedAt,
+  }) : amountInMinorUnits = amountInMinorUnits ?? moneyMinorUnits(amount),
+       // ignore: prefer_initializing_formals
+       _currency = currency,
+       id = id ?? const Uuid().v4(),
        date = date ?? DateTime.now(),
        createdAt = createdAt ?? DateTime.now();
 
@@ -162,6 +217,17 @@ sealed class Transaction {
     Income i => i.copyWith(deletedAt: when, clearDeletedAt: when == null),
   };
 
+  /// This record, archived or live at [when].
+  Transaction withArchivedAt(DateTime? when) => switch (this) {
+    Expense e => e.copyWith(archivedAt: when, clearArchivedAt: when == null),
+    Income i => i.copyWith(archivedAt: when, clearArchivedAt: when == null),
+  };
+
+  Transaction inCurrency(Currency currency) => switch (this) {
+    Expense expense => expense.copyWith(currency: currency),
+    Income income => income.copyWith(currency: currency),
+  };
+
   /// The human-readable category this transaction is filed under.
   ///
   /// Delegates to [getCategoryName] so [Expense] and [Income] report their real
@@ -174,10 +240,14 @@ sealed class Transaction {
     return {
       'id': id,
       'amount': amount,
+      'amountMinor': amountInMinorUnits,
+      if (currency != null) 'currencyCode': currency!.code,
       'type': type.toString().split('.').last,
       'description': description,
       'customCategoryName': customCategoryName,
+      'customCategoryId': customCategoryId,
       'paymentMethod': paymentMethod?.name,
+      'displaySymbol': displaySymbol,
       'date': date.toIso8601String(),
       'createdAt': createdAt.toIso8601String(),
       // Optional keys, absent on every record written before they existed, which
@@ -191,6 +261,7 @@ sealed class Transaction {
       // Optional key. Absent on every record written before the field existed,
       // which reads back as null — i.e. live — so no migration is needed.
       'deletedAt': deletedAt?.toIso8601String(),
+      'archivedAt': archivedAt?.toIso8601String(),
     };
   }
 
@@ -218,7 +289,18 @@ sealed class Transaction {
 
 class Expense extends Transaction {
   final ExpenseCategory category;
+  final ExpenseCover? cover;
   final String? journeyId;
+
+  /// Which trip leg this expense belongs to: the stop the leg ENDS at.
+  ///
+  /// Null means unassigned — a real state, not an error: an expense can be
+  /// told that it was trip money without anyone pinning which stretch of the
+  /// route it happened on. The expense form's leg picker lists an
+  /// "Unassigned" option for exactly these.
+  ///
+  /// Null on every expense written before this field existed.
+  final String? journeyStopId;
 
   /// Which participant fronted this expense, on a shared trip.
   ///
@@ -233,53 +315,63 @@ class Expense extends Transaction {
   /// app must not imply a payment was tracked for them.
   final String? paidByParticipantId;
 
+  /// A detached payment made by another participant must never become
+  /// personal spending simply because the trip link was removed.
+  final bool detachedTripOnly;
+
   Expense({
     super.id,
     required super.amount,
+    super.amountInMinorUnits,
+    super.currency,
     required this.category,
     required super.description,
     super.locationId,
     super.destinationLabel,
     super.customCategoryName,
+    super.customCategoryId,
     super.paymentMethod,
+    super.displaySymbol,
     super.latitude,
     super.longitude,
     super.locationCapturedAt,
     this.journeyId,
+    this.journeyStopId,
     this.paidByParticipantId,
+    this.detachedTripOnly = false,
+    this.cover,
     super.date,
     super.createdAt,
     super.deletedAt,
+    super.archivedAt,
   }) : super(type: TransactionType.expense);
 
   String getCategoryName() {
     if (category != ExpenseCategory.other) {
       return CategoryRegistry.metaFor(category).name;
     }
-    // Resolved through the registry rather than returned raw.
+    // THE ID FIRST, then the name/alias path, then the snapshot.
     //
-    // The stored `customCategoryName` is a snapshot of what the category was
-    // called when the row was written. Renaming "random" to "misc" in Settings
-    // left every past transaction still reading "random" in the ledger, the
-    // search results and the detail screen, while the picker offered "misc" --
-    // so the same category had two names on screen at once, and a search for
-    // the new one could not find the old rows.
-    //
-    // `categoryMeta` below already does this lookup for the colour and icon,
-    // which is why those followed the rename and the label did not. One rule,
-    // now used in both places: a row stores the name it was written with, and
-    // every label is resolved through the registry at render time.
-    //
-    // A row whose category has been DELETED resolves to null and keeps its
-    // stored text. That is the only honest answer available: the name it was
-    // filed under is still the only name that row has ever had.
+    // The id is stable across a rename, so a row written before the rename and a
+    // row written after it both read the same category. The name path also
+    // follows aliases and covers every row that has not been through the
+    // one-time id migration yet. The snapshot is the only honest answer for a
+    // category that has since been DELETED.
+    final byId = customCategoryId == null
+        ? null
+        : CategoryRegistry.customById(customCategoryId!);
+    if (byId != null) return byId.name;
+
     return CategoryRegistry.customByName(customCategoryName)?.name ??
         customCategoryName ??
         'Other';
   }
 
-  CategoryMeta get categoryMeta =>
-      CategoryRegistry.metaFor(category, customName: customCategoryName);
+  CategoryMeta get categoryMeta => CategoryRegistry.metaFor(
+    category,
+    customName: customCategoryName,
+    customId: customCategoryId,
+  );
 
   @override
   Map<String, dynamic> toJson() {
@@ -287,14 +379,19 @@ class Expense extends Transaction {
     json['category'] = category.toString().split('.').last;
     json['journeyId'] = journeyId;
     // Optional: absent on every expense written before the field existed.
+    json['journeyStopId'] = journeyStopId;
     json['paidByParticipantId'] = paidByParticipantId;
+    if (cover != null) json['planCover'] = cover!.toJson();
+    if (detachedTripOnly) json['detachedTripOnly'] = true;
     return json;
   }
 
   factory Expense.fromJson(Map<String, dynamic> json) {
     return Expense(
       id: json['id'],
-      amount: (json['amount'] as num).toDouble(),
+      amount: 0,
+      amountInMinorUnits: readTransactionMinorUnits(json),
+      currency: CurrencyX.fromCode(json['currencyCode'] as String?),
       category: ExpenseCategory.values.firstWhere(
         (e) => e.toString().split('.').last == json['category'],
         orElse: () => ExpenseCategory.other,
@@ -303,82 +400,138 @@ class Expense extends Transaction {
       locationId: json['locationId'],
       destinationLabel: json['destinationLabel'],
       customCategoryName: json['customCategoryName'],
+      customCategoryId: json['customCategoryId']?.toString(),
       paymentMethod: PaymentMethodX.fromName(json['paymentMethod'] as String?),
+      displaySymbol: json['displaySymbol'] as String?,
       latitude: (json['latitude'] as num?)?.toDouble(),
       longitude: (json['longitude'] as num?)?.toDouble(),
       locationCapturedAt: json['locationCapturedAt'] == null
           ? null
           : DateTime.tryParse(json['locationCapturedAt']),
       journeyId: json['journeyId'],
+      journeyStopId: json['journeyStopId']?.toString(),
       // Not validated against the journey's participant list here, and that is
       // the point: an expense whose payer id resolves to nobody — imported
       // before the participants merged, or a participant since deleted — has to
       // load and display. Validating would turn a recoverable display name into
       // a thrown error on the way past real user data.
       paidByParticipantId: json['paidByParticipantId']?.toString(),
+      cover: json['planCover'] == null
+          ? null
+          : ExpenseCover.fromJson(
+              json['planCover'],
+              readTransactionMinorUnits(json),
+            ),
+      detachedTripOnly: json['detachedTripOnly'] == true,
       date: DateTime.parse(json['date']),
       createdAt: _parseCreatedAt(json['createdAt']),
       deletedAt: _parseDeletedAt(json['deletedAt']),
+      archivedAt: _parseArchivedAt(json['archivedAt']),
     );
   }
 
   Expense copyWith({
     double? amount,
+    Currency? currency,
     ExpenseCategory? category,
     String? description,
     String? locationId,
     String? destinationLabel,
     String? customCategoryName,
+    String? customCategoryId,
     PaymentMethod? paymentMethod,
+    String? displaySymbol,
     double? latitude,
     double? longitude,
     DateTime? locationCapturedAt,
     String? journeyId,
+    String? journeyStopId,
     String? paidByParticipantId,
     DateTime? date,
     DateTime? createdAt,
     DateTime? deletedAt,
+    DateTime? archivedAt,
     bool clearLocation = false,
     bool clearCoordinates = false,
     bool clearJourney = false,
+    bool clearJourneyStop = false,
     bool clearPaidByParticipant = false,
+    bool? detachedTripOnly,
+    ExpenseCover? cover,
+    bool clearCover = false,
+    bool clearCustomCategory = false,
+    bool clearCustomCategoryId = false,
+    bool clearDisplaySymbol = false,
     bool clearDeletedAt = false,
+    bool clearArchivedAt = false,
   }) {
     return Expense(
       id: id,
       amount: amount ?? this.amount,
+      amountInMinorUnits: amount == null ? amountInMinorUnits : null,
+      currency: currency ?? _currency,
       category: category ?? this.category,
       description: description ?? this.description,
       locationId: clearLocation ? null : (locationId ?? this.locationId),
       destinationLabel: destinationLabel ?? this.destinationLabel,
-      customCategoryName: customCategoryName ?? this.customCategoryName,
+      customCategoryName: clearCustomCategory
+          ? null
+          : (customCategoryName ?? this.customCategoryName),
+      customCategoryId: (clearCustomCategory || clearCustomCategoryId)
+          ? customCategoryId
+          : (customCategoryId ?? this.customCategoryId),
       paymentMethod: paymentMethod ?? this.paymentMethod,
+      displaySymbol: clearDisplaySymbol
+          ? null
+          : (displaySymbol ?? this.displaySymbol),
       latitude: clearCoordinates ? null : (latitude ?? this.latitude),
       longitude: clearCoordinates ? null : (longitude ?? this.longitude),
       locationCapturedAt: clearCoordinates
           ? null
           : (locationCapturedAt ?? this.locationCapturedAt),
       journeyId: clearJourney ? null : (journeyId ?? this.journeyId),
+      journeyStopId: clearJourneyStop
+          ? null
+          : (journeyStopId ?? this.journeyStopId),
+      cover: clearCover
+          ? null
+          : cover ??
+                (amount != null && amount != this.amount ? null : this.cover),
+      detachedTripOnly: detachedTripOnly ?? this.detachedTripOnly,
       paidByParticipantId: clearPaidByParticipant
           ? null
           : (paidByParticipantId ?? this.paidByParticipantId),
       date: date ?? this.date,
       createdAt: createdAt ?? this.createdAt,
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
+      archivedAt: clearArchivedAt ? null : (archivedAt ?? this.archivedAt),
     );
   }
 }
 
 class Income extends Transaction {
   final String category;
+  final IncomePurpose purpose;
+
+  // Older savings receipts reserved the entire income. A partial allocation
+  // lives on its receipt so edits, archive and restore are a single write.
+  final int? savedMinor;
+  int get savingsAmount =>
+      purpose == IncomePurpose.savings ? savedMinor ?? amountInMinorUnits : 0;
 
   Income({
     super.id,
     required super.amount,
+    super.amountInMinorUnits,
+    super.currency,
     required this.category,
+    this.purpose = IncomePurpose.later,
+    this.savedMinor,
     required super.description,
     super.customCategoryName,
+    super.customCategoryId,
     super.paymentMethod,
+    super.displaySymbol,
     super.locationId,
     super.destinationLabel,
     super.latitude,
@@ -387,25 +540,50 @@ class Income extends Transaction {
     super.date,
     super.createdAt,
     super.deletedAt,
-  }) : super(type: TransactionType.income);
+    super.archivedAt,
+  }) : super(type: TransactionType.income) {
+    if (savedMinor case final n?) {
+      if (purpose != IncomePurpose.savings ||
+          n <= 0 ||
+          n > amountInMinorUnits) {
+        throw const FormatException('Savings must fit within the income.');
+      }
+    }
+  }
 
-  CategoryMeta get categoryMeta => CategoryRegistry.metaForIncome(category);
+  CategoryMeta get categoryMeta {
+    final byId = customCategoryId == null
+        ? null
+        : CategoryRegistry.customById(customCategoryId!);
+    if (byId != null) return CategoryRegistry.metaForCustom(byId);
+    return CategoryRegistry.metaForIncome(category);
+  }
 
   @override
   Map<String, dynamic> toJson() {
     final json = super.toJson();
     json['category'] = category;
+    if (purpose != IncomePurpose.later) json['purpose'] = purpose.name;
+    if (savedMinor != null) json['savedMinor'] = savedMinor;
     return json;
   }
 
   factory Income.fromJson(Map<String, dynamic> json) {
     return Income(
       id: json['id'],
-      amount: (json['amount'] as num).toDouble(),
+      amount: 0,
+      amountInMinorUnits: readTransactionMinorUnits(json),
+      currency: CurrencyX.fromCode(json['currencyCode'] as String?),
       category: json['category'],
+      savedMinor: json['savedMinor'] as int?,
+      purpose: json['purpose'] == null
+          ? IncomePurpose.later
+          : IncomePurpose.values.byName(json['purpose']),
       description: json['description'],
       customCategoryName: json['customCategoryName'],
+      customCategoryId: json['customCategoryId']?.toString(),
       paymentMethod: PaymentMethodX.fromName(json['paymentMethod'] as String?),
+      displaySymbol: json['displaySymbol'] as String?,
       locationId: json['locationId'],
       destinationLabel: json['destinationLabel'],
       latitude: (json['latitude'] as num?)?.toDouble(),
@@ -416,15 +594,21 @@ class Income extends Transaction {
       date: DateTime.parse(json['date']),
       createdAt: _parseCreatedAt(json['createdAt']),
       deletedAt: _parseDeletedAt(json['deletedAt']),
+      archivedAt: _parseArchivedAt(json['archivedAt']),
     );
   }
 
   Income copyWith({
     double? amount,
+    Currency? currency,
     String? category,
+    IncomePurpose? purpose,
+    int? savedMinor,
     String? description,
     String? customCategoryName,
+    String? customCategoryId,
     PaymentMethod? paymentMethod,
+    String? displaySymbol,
     String? locationId,
     double? latitude,
     double? longitude,
@@ -432,17 +616,35 @@ class Income extends Transaction {
     DateTime? date,
     DateTime? createdAt,
     DateTime? deletedAt,
+    DateTime? archivedAt,
     bool clearLocation = false,
     bool clearCoordinates = false,
+    bool clearCustomCategory = false,
+    bool clearDisplaySymbol = false,
     bool clearDeletedAt = false,
+    bool clearArchivedAt = false,
   }) {
     return Income(
       id: id,
       amount: amount ?? this.amount,
+      amountInMinorUnits: amount == null ? amountInMinorUnits : null,
+      currency: currency ?? _currency,
       category: category ?? this.category,
+      purpose: purpose ?? this.purpose,
+      savedMinor: (purpose ?? this.purpose) == IncomePurpose.savings
+          ? savedMinor ?? this.savedMinor
+          : null,
       description: description ?? this.description,
-      customCategoryName: customCategoryName ?? this.customCategoryName,
+      customCategoryName: clearCustomCategory
+          ? null
+          : (customCategoryName ?? this.customCategoryName),
+      customCategoryId: clearCustomCategory
+          ? null
+          : (customCategoryId ?? this.customCategoryId),
       paymentMethod: paymentMethod ?? this.paymentMethod,
+      displaySymbol: clearDisplaySymbol
+          ? null
+          : (displaySymbol ?? this.displaySymbol),
       locationId: clearLocation ? null : (locationId ?? this.locationId),
       latitude: clearCoordinates ? null : (latitude ?? this.latitude),
       longitude: clearCoordinates ? null : (longitude ?? this.longitude),
@@ -452,8 +654,55 @@ class Income extends Transaction {
       date: date ?? this.date,
       createdAt: createdAt ?? this.createdAt,
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
+      archivedAt: clearArchivedAt ? null : (archivedAt ?? this.archivedAt),
     );
   }
+}
+
+int readTransactionMinorUnits(Map<dynamic, dynamic> json) {
+  final minor = json['amountMinor'];
+  if (minor == null) return moneyMinorUnits(json['amount'] as num);
+  if (minor is! int || minor.abs() > maxMoneyMinorUnits) {
+    throw const FormatException('Invalid transaction amountMinor');
+  }
+  return minor;
+}
+
+Iterable<Transaction> transactionsInCurrency(
+  Iterable<Transaction> rows,
+  Currency currency,
+) => rows.where((row) => row.currencyOr(currency) == currency);
+
+double sumTransactionAmounts(
+  Iterable<Transaction> rows,
+  Currency currency, {
+  bool signed = false,
+}) {
+  var units = 0;
+  for (final row in transactionsInCurrency(rows, currency)) {
+    units += signed && row.isExpense
+        ? -row.amountInMinorUnits
+        : row.amountInMinorUnits;
+  }
+  return currency.fromMinorUnits(units);
+}
+
+Map<Currency, double> transactionAmountsByCurrency(
+  Iterable<Transaction> rows,
+  Currency fallback, {
+  bool signed = false,
+}) {
+  final amounts = <Currency, int>{};
+  for (final row in rows) {
+    final currency = row.currencyOr(fallback);
+    final units = signed && row.isExpense
+        ? -row.amountInMinorUnits
+        : row.amountInMinorUnits;
+    amounts[currency] = (amounts[currency] ?? 0) + units;
+  }
+  return amounts.map(
+    (currency, units) => MapEntry(currency, currency.fromMinorUnits(units)),
+  );
 }
 
 /// `deletedAt` was absent from every record written before the trash existed.
@@ -463,6 +712,16 @@ class Income extends Transaction {
 /// also resolves to null rather than throwing — a corrupt date on a flag must
 /// never make a real user's spending fail to load.
 DateTime? _parseDeletedAt(Object? raw) {
+  if (raw is! String || raw.isEmpty) return null;
+  return DateTime.tryParse(raw);
+}
+
+/// `archivedAt` was absent from every record written before archiving existed.
+///
+/// Null in that case means live, so those records load unchanged. An
+/// unparseable value also resolves to null rather than throwing: a corrupt flag
+/// must never make a real user's spending fail to load.
+DateTime? _parseArchivedAt(Object? raw) {
   if (raw is! String || raw.isEmpty) return null;
   return DateTime.tryParse(raw);
 }
@@ -485,6 +744,15 @@ extension TransactionExtensions on Transaction {
   String? get journeyId {
     if (this is Expense) {
       return (this as Expense).journeyId;
+    }
+    return null;
+  }
+
+  /// Which trip leg this belongs to (the stop the leg ends at) — expenses
+  /// only; income has no journey.
+  String? get journeyStopId {
+    if (this is Expense) {
+      return (this as Expense).journeyStopId;
     }
     return null;
   }
@@ -515,12 +783,20 @@ extension TransactionExtensions on Transaction {
       return (this as Expense).getCategoryName();
     }
     final income = this as Income;
-    // Same registry resolution as [Expense.getCategoryName], for the same reason:
-    // a renamed income category kept its old name on every past row.
-    return income.customCategoryName != null
-        ? (CategoryRegistry.customByName(income.customCategoryName)?.name ??
-              income.customCategoryName!)
-        : CategoryRegistry.metaForIncome(income.category).name;
+    // The id first, then the id-shaped `category` field (a custom income
+    // category is stored AS its id), then a name/alias lookup, then the
+    // snapshot. Same order and the same reason as [Expense.getCategoryName].
+    final byCustomId = income.customCategoryId == null
+        ? null
+        : CategoryRegistry.customById(income.customCategoryId!);
+    if (byCustomId != null) return byCustomId.name;
+    final byCategoryId = CategoryRegistry.customById(income.category);
+    if (byCategoryId != null) return byCategoryId.name;
+    if (income.customCategoryName != null) {
+      return CategoryRegistry.customByName(income.customCategoryName)?.name ??
+          income.customCategoryName!;
+    }
+    return CategoryRegistry.metaForIncome(income.category).name;
   }
 
   ExpenseCategory? get expenseCategory {

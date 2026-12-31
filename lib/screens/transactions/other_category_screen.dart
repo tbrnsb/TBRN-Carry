@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
+import 'package:daily_companion/services/app_haptics.dart';
 import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/theme/app_chart_colors.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/theme/app_tokens.dart';
 
 /// Picked from the "Other" screen: either a named type, or a custom name.
 class OtherCategoryChoice {
@@ -79,7 +80,7 @@ class _OtherCategoryScreenState extends State<OtherCategoryScreen> {
     // Only names the user genuinely saved. This list used to be merged with a
     // `suggestedNames` input, and the provider filled that input with the nine
     // built-in category names — so Food, Travel and Gear appeared under "Your
-    // categories" wearing the generic custom sparkle icon, as though the user
+    // categories" wearing the generic custom category icon, as though the user
     // had created them. There is deliberately no suggestion input any more: the
     // section stays empty until the user names something themselves, which is
     // the only honest reading of the heading.
@@ -119,13 +120,39 @@ class _OtherCategoryScreenState extends State<OtherCategoryScreen> {
             ),
           ),
           const SizedBox(height: AppSpacing.md),
-          for (final meta in primary)
-            _CategoryRow(
-              meta: meta,
-              selected: false,
-              onTap: () =>
-                  Navigator.pop(context, OtherCategoryChoice.other(meta.name)),
-            ),
+          LayoutBuilder(
+            builder: (context, box) {
+              final pair =
+                  box.maxWidth >= MediaQuery.textScalerOf(context).scale(310);
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final meta in primary)
+                    SizedBox(
+                      width: pair ? (box.maxWidth - 8) / 2 : box.maxWidth,
+                      child: Material(
+                        color: colorScheme.surfaceContainerLow,
+                        borderRadius: AppRadii.controlRadius,
+                        clipBehavior: Clip.antiAlias,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: _CategoryRow(
+                            meta: meta,
+                            compact: pair,
+                            selected: false,
+                            onTap: () => Navigator.pop(
+                              context,
+                              OtherCategoryChoice.other(meta.name),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
           // The toggle stays put once expanded. It used to sit inside
           // `overflow.isNotEmpty`, and `overflow` is empty while expanded, so
           // expanding removed the only control that could collapse it again.
@@ -183,11 +210,14 @@ class _OtherCategoryScreenState extends State<OtherCategoryScreen> {
           // The custom entry is a row like any other, at the bottom of the
           // list, rather than a button hidden in the corner of a field.
           _CategoryRow(
-            meta: const CategoryMeta(
+            // A NAMED CATEGORY, not a colour: the row is an action, so it
+            // takes the theme's muted ink and resolves through the same
+            // per-surface contrast path every other category does.
+            meta: CategoryMeta(
               id: 'add-custom',
               name: 'Add a custom category',
               icon: Icons.add_circle_outline_rounded,
-              color: Color(0xFF4B392F),
+              color: AppTokens.of(context).textSecondary,
               popularity: 99,
             ),
             selected: false,
@@ -276,8 +306,10 @@ class _CategoryRow extends StatelessWidget {
     required this.meta,
     required this.selected,
     required this.onTap,
+    this.compact = false,
   });
 
+  final bool compact;
   final CategoryMeta meta;
   final bool selected;
   final VoidCallback onTap;
@@ -289,6 +321,8 @@ class _CategoryRow extends StatelessWidget {
 
     return ListTile(
       contentPadding: EdgeInsets.zero,
+      horizontalTitleGap: compact ? 8 : null,
+      minLeadingWidth: compact ? 0 : null,
       leading: Container(
         padding: const EdgeInsets.all(AppSpacing.xs),
         decoration: BoxDecoration(
@@ -298,7 +332,7 @@ class _CategoryRow extends StatelessWidget {
             colorScheme,
             page: Theme.of(context).scaffoldBackgroundColor,
           ).withValues(alpha: 0.16),
-          borderRadius: AppRadii.smallRadius,
+          borderRadius: AppRadii.controlRadius,
         ),
         child: Icon(
           meta.icon,
@@ -318,9 +352,14 @@ class _CategoryRow extends StatelessWidget {
       ),
       trailing: selected
           ? Icon(Icons.check_rounded, color: colorScheme.primary)
-          : const Icon(Icons.chevron_right_rounded, color: AppColors.khaki),
+          : compact
+          ? null
+          : Icon(
+              Icons.chevron_right_rounded,
+              color: AppTokens.of(context).textSecondary,
+            ),
       onTap: () {
-        HapticFeedback.selectionClick();
+        AppHaptics.select();
         onTap();
       },
     );
@@ -349,7 +388,7 @@ class _MoreTypesRow extends StatelessWidget {
         padding: const EdgeInsets.all(AppSpacing.xs),
         decoration: BoxDecoration(
           color: colorScheme.surfaceContainerHighest,
-          borderRadius: AppRadii.smallRadius,
+          borderRadius: AppRadii.controlRadius,
         ),
         child: Icon(Icons.more_horiz_rounded, size: 20),
       ),

@@ -91,11 +91,7 @@ void main() {
   });
 
   group('a family with one hue keeps exactly the one it had', () {
-    for (final palette in [
-      AppPalette.tbrn,
-      AppPalette.catppuccin,
-      AppPalette.solitude,
-    ]) {
+    for (final palette in [AppPalette.catppuccin, AppPalette.solitude]) {
       testWidgets('$palette falls back to primary and secondary', (
         tester,
       ) async {

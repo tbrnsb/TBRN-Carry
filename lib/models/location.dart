@@ -34,6 +34,10 @@ class Location {
   final double longitude;
   final String description;
   final String? color; // Hex color code
+  final bool pinned;
+  final String artwork;
+  final bool mirrorArtwork;
+  final double artStrength;
   final String? icon; // Icon emoji or name
 
   /// How close you must be for this place to be recognised. See
@@ -53,6 +57,16 @@ class Location {
   /// silently switch off notifications they had every reason to expect. The
   /// whole feature is opt-OUT, per place.
   final bool notificationsEnabled;
+
+  /// When this place was archived, or null when it is in the live list.
+  ///
+  /// ARCHIVE, NOT DELETE. An archived place is still on disk and can be
+  /// restored in one tap; it is simply hidden from the Places list, the map,
+  /// the arrival checks and every place picker. Null is the normal state, and
+  /// it is null on every record written before this field existed — so existing
+  /// data loads unchanged with no migration.
+  final DateTime? archivedAt;
+
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -64,8 +78,13 @@ class Location {
     required this.description,
     this.color,
     this.icon,
+    this.pinned = false,
+    this.artwork = 'contours',
+    this.artStrength = .16,
+    this.mirrorArtwork = false,
     this.journeyId,
     this.notificationsEnabled = true,
+    this.archivedAt,
     double radiusMeters = defaultRadiusMeters,
     DateTime? createdAt,
     DateTime? updatedAt,
@@ -84,13 +103,21 @@ class Location {
       'description': description,
       'color': color,
       'icon': icon,
+      'pinned': pinned,
+      'artwork': artwork,
+      'artStrength': artStrength,
+      'mirrorArtwork': mirrorArtwork,
       'journeyId': journeyId,
       'notificationsEnabled': notificationsEnabled,
+      'archivedAt': archivedAt?.toIso8601String(),
       'radiusMeters': radiusMeters,
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': updatedAt.toIso8601String(),
     };
   }
+
+  /// Whether this place is archived: still on disk, hidden from live lists.
+  bool get isArchived => archivedAt != null;
 
   // Create from JSON
   factory Location.fromJson(Map<String, dynamic> json) {
@@ -102,6 +129,12 @@ class Location {
       description: json['description'],
       color: json['color'],
       icon: json['icon'],
+      pinned: json['pinned'] == true,
+      artwork: json['artwork'] as String? ?? 'contours',
+      artStrength: json['artStrength'] is num
+          ? (json['artStrength'] as num).toDouble().clamp(.06, .32)
+          : .16,
+      mirrorArtwork: json['mirrorArtwork'] == true,
       journeyId: json['journeyId'],
       // `defaultRadiusMeters` rather than a literal, and clamped by the
       // constructor. A record written before this field existed, and one edited
@@ -110,6 +143,11 @@ class Location {
       radiusMeters:
           (json['radiusMeters'] as num?)?.toDouble() ?? defaultRadiusMeters,
       notificationsEnabled: json['notificationsEnabled'] != false,
+      // Absent on every record written before archiving existed; null there
+      // means live, so those records load unchanged. An unparseable value also
+      // resolves to null rather than throwing: a corrupt flag must never stop
+      // a real user's places from loading.
+      archivedAt: _parseArchivedAt(json['archivedAt']),
       createdAt: DateTime.parse(json['createdAt']),
       updatedAt: DateTime.parse(json['updatedAt']),
     );
@@ -123,9 +161,15 @@ class Location {
     String? description,
     String? color,
     String? icon,
+    bool? pinned,
+    String? artwork,
+    bool? mirrorArtwork,
+    double? artStrength,
     String? journeyId,
     double? radiusMeters,
     bool? notificationsEnabled,
+    DateTime? archivedAt,
+    bool clearArchivedAt = false,
     bool clearJourney = false,
   }) {
     return Location(
@@ -136,9 +180,14 @@ class Location {
       description: description ?? this.description,
       color: color ?? this.color,
       icon: icon ?? this.icon,
+      pinned: pinned ?? this.pinned,
+      artwork: artwork ?? this.artwork,
+      artStrength: artStrength ?? this.artStrength,
+      mirrorArtwork: mirrorArtwork ?? this.mirrorArtwork,
       journeyId: clearJourney ? null : (journeyId ?? this.journeyId),
       radiusMeters: radiusMeters ?? this.radiusMeters,
       notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
+      archivedAt: clearArchivedAt ? null : (archivedAt ?? this.archivedAt),
       createdAt: createdAt,
       updatedAt: DateTime.now(),
     );
@@ -173,6 +222,16 @@ class Location {
     double distance = calculateDistance(userLat, userLng);
     return distance <= radiusMeters;
   }
+}
+
+/// `archivedAt` was absent from every record written before archiving existed.
+///
+/// Null in that case means live, so those records load unchanged. An
+/// unparseable value also resolves to null rather than throwing: a corrupt flag
+/// must never make a real user's places fail to load.
+DateTime? _parseArchivedAt(Object? raw) {
+  if (raw is! String || raw.isEmpty) return null;
+  return DateTime.tryParse(raw);
 }
 
 // Removed custom Math class - using dart:math instead

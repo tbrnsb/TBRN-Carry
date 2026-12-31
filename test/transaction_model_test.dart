@@ -95,6 +95,42 @@ void main() {
       expect(updated.amount, 250.0);
       expect(updated.description, 'Updated');
     });
+
+    test('displaySymbol survives an expense JSON round trip', () {
+      final expense = Expense(
+        amount: 10,
+        category: ExpenseCategory.food,
+        description: 'Old rupee row',
+        displaySymbol: 'Rs. ',
+      );
+
+      final restored = Expense.fromJson(expense.toJson());
+
+      expect(restored.displaySymbol, 'Rs. ');
+      expect(Transaction.fromJson(expense.toJson()).displaySymbol, 'Rs. ');
+    });
+
+    test('displaySymbol survives an income JSON round trip', () {
+      final income = Income(
+        amount: 10,
+        category: 'salary',
+        description: 'Old rupee row',
+        displaySymbol: '₹',
+      );
+
+      expect(Income.fromJson(income.toJson()).displaySymbol, '₹');
+    });
+
+    test('copyWith sets and clears displaySymbol', () {
+      final expense = Expense(
+        amount: 10,
+        category: ExpenseCategory.food,
+        description: 'Row',
+      );
+      final stamped = expense.copyWith(displaySymbol: '\$');
+      expect(stamped.displaySymbol, '\$');
+      expect(stamped.copyWith(clearDisplaySymbol: true).displaySymbol, isNull);
+    });
   });
 
   group('TransactionType', () {

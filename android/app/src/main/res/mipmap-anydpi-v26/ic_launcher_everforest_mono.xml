@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Monochrome adaptive launcher icon (everforest), Android 8+.
+  Mono ground + flat silhouette foreground. The pocket is transparent so the
+  ground shows through it.
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_everforest_mono_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_everforest_mono_foreground" />
+    <monochrome android:drawable="@mipmap/ic_launcher_everforest_mono_foreground" />
+</adaptive-icon>

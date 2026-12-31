@@ -11,7 +11,7 @@ import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/screens/locations/location_detail_screen.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
-import 'package:daily_companion/widgets/settings_controls.dart';
+import 'package:daily_companion/widgets/app_switch.dart';
 
 import 'test_viewports.dart';
 import 'visual_smoke_test.dart' show initTestStorage;
@@ -95,115 +95,24 @@ void main() {
     return locations;
   }
 
-  /// The same screen, with a REAL settings row standing above it.
-  ///
-  /// The claim under test is that the arrival row shares the geometry of the
-  /// app's other label/value rows — [SettingsOptionRow] and [SettingsNavRow].
-  /// The place screen has no row from that family on it (its neighbours are stat
-  /// cards and breakdown rows, which are laid out by their own code), so the
-  /// neighbour is one of the family's own, built by the settings page's own
-  /// recipe: screen padding, then a [SettingsGroup] card, then the row's own
-  /// [AppSpacing.md]. Same viewport, same screen, so their left edges are
-  /// directly comparable.
-  Future<void> pumpPlaceBesideSettingsRow(WidgetTester tester) async {
-    final locations = (await tester.runAsync(() async {
-      await StorageService().addLocation(place());
-      final p = LocationProvider();
-      await p.initialize();
-      return p;
-    }))!;
-
-    final settings = (await tester.runAsync(() async {
-      final s = SettingsProvider();
-      await s.load();
-      return s;
-    }))!;
-
-    final transactions = (await tester.runAsync(() async {
-      final p = TransactionProvider();
-      await p.initialize();
-      return p;
-    }))!;
-
-    await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider<LocationProvider>.value(value: locations),
-          ChangeNotifierProvider<TransactionProvider>.value(
-            value: transactions,
-          ),
-          ChangeNotifierProvider<SettingsProvider>.value(value: settings),
-          ChangeNotifierProvider(create: (_) => JourneyProvider()),
-        ],
-        child: MaterialApp(
-          theme: AppTheme.dark(),
-          home: Scaffold(
-            body: Column(
-              children: [
-                Padding(
-                  padding: AppSpacing.screenPadding,
-                  child: SettingsGroup(
-                    title: 'Money',
-                    children: const [
-                      SettingsOptionRow<String>(
-                        label: 'Currency',
-                        value: 'Rs.',
-                        options: ['Rs.'],
-                        onSelected: _ignore,
-                      ),
-                    ],
-                  ),
-                ),
-                Expanded(child: LocationDetailScreen(location: place())),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-    for (var i = 0; i < 12; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-  }
-
   group('the arrival row shares the geometry of the app\'s other rows', () {
-    testWidgets('its label starts on the same left edge as a settings row', (
+    testWidgets('its label starts at 16 and its switch ends at 396 on 412', (
       tester,
     ) async {
-      // 360 is the app's smallest supported phone width (see
-      // TestViewports.phoneSmall); the extra height only buys room for the
-      // reference row above the place screen without pushing anything past the
-      // fold, which would leave the labels unbuilt in a lazy list.
-      usePhoneLayout(
-        tester,
-        Size(
-          TestViewports.phoneSmall.width,
-          TestViewports.phonePortrait.height,
-        ),
-      );
-      await pumpPlaceBesideSettingsRow(tester);
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      await pumpPlace(tester, place());
 
-      final arrivalLeft = tester
-          .getTopLeft(find.text('Notify when I arrive'))
-          .dx;
-      final settingsLeft = tester.getTopLeft(find.text('Currency')).dx;
-      final drift = (arrivalLeft - settingsLeft).abs();
+      final labelLeft = tester.getTopLeft(find.text('Notify when I arrive')).dx;
+      expect(labelLeft, closeTo(AppSpacing.md, 0.01));
 
-      expect(
-        arrivalLeft,
-        closeTo(settingsLeft, 0.01),
-        reason:
-            '"Notify when I arrive" starts ${arrivalLeft}px from the left '
-            'edge; the settings-family row beside it starts at ${settingsLeft}px '
-            '— a ${drift.toStringAsFixed(1)}px drift. This row is the only one '
-            'in the app built by anything other than SettingsOptionRow / '
-            'SettingsNavRow, and a drift here is the row visibly stepping out '
-            'of line with every other row.',
-      );
+      final switchRight = tester.getRect(find.byType(AppSwitch)).right;
+      expect(switchRight, closeTo(412 - AppSpacing.md, 0.01));
+      expect(tester.takeException(), isNull);
     });
 
-    testWidgets('the switch is on the label\'s FIRST line, and the caption '
-        'says what the state means', (tester) async {
+    testWidgets('the switch is centred on its label, and the row is flat', (
+      tester,
+    ) async {
       usePhoneLayout(
         tester,
         Size(
@@ -215,56 +124,36 @@ void main() {
 
       // --- GEOMETRY -------------------------------------------------------
       //
-      // Measured, not eyeballed: the Switch's TOP against the label's TOP, and
-      // the Switch's centre against the height of the label's first line.
-      // "Aligned to the first line" is the first; the second is what separates
-      // it from the fault, which was a Switch centred on the whole label
-      // block — 28px below the label it belongs to, and belonging to neither
-      // line of a two-line row.
-      void expectSwitchOnFirstLine(String state) {
-        final labelTop = tester
-            .getTopLeft(find.text('Notify when I arrive'))
-            .dy;
-        final labelHeight = tester
-            .getSize(find.text('Notify when I arrive'))
-            .height;
-        final switchRect = tester.getRect(find.byType(Switch));
-        final drop = switchRect.top - labelTop;
+      // Measured, not eyeballed: the switch TRACK's centre line against the
+      // label's centre line. "On the label" means sharing its axis, which is
+      // the one thing that separates this from the fault — a switch floating
+      // between a label and a caption, belonging to neither. The 48dp TAP
+      // TARGET is deliberately NOT what is measured: it is taller than the
+      // text, so its box top says nothing about where the switch looks.
+      void expectSwitchOnLabel(String state) {
+        final labelBox = tester.getRect(find.text('Notify when I arrive'));
+        final trackRect = tester.getRect(find.byKey(AppSwitch.trackKey));
+        final offAxis = trackRect.center.dy - labelBox.center.dy;
 
         expect(
-          drop.abs(),
-          lessThanOrEqualTo(2),
+          offAxis.abs(),
+          lessThanOrEqualTo(1),
           reason:
-              'the Switch top is ${switchRect.top}px and the label\'s first '
-              'line starts at ${labelTop}px, so the switch is '
-              '${drop.abs().toStringAsFixed(1)}px off it ($state). A switch '
-              'belongs on the line of the label it switches, not on the '
-              'middle of the label block.',
-        );
-
-        final centreDrop = switchRect.center.dy - labelTop;
-        expect(
-          centreDrop,
-          lessThanOrEqualTo(labelHeight + 2),
-          reason:
-              'the Switch\'s centre is ${centreDrop.toStringAsFixed(1)}px '
-              'below the label\'s first line, which is only ${labelHeight}px '
-              'tall ($state) — so it is centred on the whole two-line block '
-              'rather than sitting on the label.',
+              'the switch track is centred at ${trackRect.center.dy}px and '
+              'the label at ${labelBox.center.dy}px, so the switch is '
+              '${offAxis.abs().toStringAsFixed(1)}px off the label it '
+              'switches ($state).',
         );
       }
 
       // --- COPY, enabled --------------------------------------------------
       expect(find.text('Notify when I arrive'), findsOneWidget);
-      expect(
-        find.text('Within 1.0 km, while the app is running'),
-        findsOneWidget,
-        reason:
-            'the enabled caption says when the alert fires, including that it '
-            'needs the app running — that limit is the honest part',
-      );
-      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
-      expectSwitchOnFirstLine('enabled');
+      // FLAT: no supporting sentence in either state, and no bordered card
+      // around the row. The radius is stated once in the header.
+      expect(find.text('Within 50 m, while the app is running'), findsNothing);
+      expect(find.text('Turned off for this place'), findsNothing);
+      expect(tester.widget<AppSwitch>(find.byType(AppSwitch)).value, isTrue);
+      expectSwitchOnLabel('enabled');
 
       // --- ACCESSIBILITY ---------------------------------------------------
       //
@@ -313,16 +202,31 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
 
-      expect(find.text('Turned off for this place'), findsOneWidget);
+      expect(find.text('Turned off for this place'), findsNothing);
       expect(find.textContaining('while the app is running'), findsNothing);
-      expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
-      // The caption is one line now instead of two, so the block changed
-      // height under the switch — it still has to sit on the label.
-      expectSwitchOnFirstLine('disabled');
+      expect(tester.widget<AppSwitch>(find.byType(AppSwitch)).value, isFalse);
+      // No caption appeared or disappeared, so the row's height did not
+      // change under the switch — it still has to sit on the label.
+      expectSwitchOnLabel('disabled');
       expectAnnouncement('off');
+    });
+
+    testWidgets('the header quotes the place radius, not a fixed one', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      await pumpPlace(tester, place().copyWith(radiusMeters: 120));
+
+      expect(
+        find.text('120 m radius'),
+        findsOneWidget,
+        reason:
+            'the radius is the field the user edits, so changing it must '
+            'change the header line',
+      );
+      expect(find.text('50 m radius'), findsNothing);
+      // And the switch says nothing about it: one fact, stated once.
+      expect(find.textContaining('120 m, while the app'), findsNothing);
     });
   });
 }
-
-/// An option the reference row never opens.
-void _ignore(String _) {}

@@ -34,10 +34,19 @@ class CustomCategory {
     this.colorValue,
     this.iconKey,
     this.aliases = const [],
+    this.storedId,
   });
 
   final String name;
   final CategoryKind kind;
+
+  /// The id this category was FIRST stored under, kept across a rename.
+  ///
+  /// Null on every record written before it existed; [id] then falls back to the
+  /// historical name-derived form, so a legacy record behaves exactly as it did.
+  /// A new record is written with its derived id, and a rename preserves the
+  /// stored one — that is what makes the id stable while the label changes.
+  final String? storedId;
 
   /// Names this category was called before, oldest first.
   ///
@@ -62,7 +71,7 @@ class CustomCategory {
   /// looking the way it did rather than being recoloured by a migration.
   final int? colorValue;
 
-  /// A key into [CategoryIcons], or null to use the generic sparkle.
+  /// A key into [CategoryIcons], or null to use the generic category icon.
   ///
   /// A KEY and not a glyph, so the record survives a build that renames or adds
   /// an icon, and so a category written before an icon existed still draws.
@@ -83,7 +92,32 @@ class CustomCategory {
   static Color get _defaultColor => const Color(0xFF9C8B7A);
 
   /// The id a transaction, budget or breakdown stores for this category.
-  String get id => 'custom:${name.trim().toLowerCase()}';
+  ///
+  /// STABLE ACROSS A RENAME when [storedId] is present. A record written before
+  /// stable ids existed falls back to the historical name-derived form, which is
+  /// the id its transactions and budgets already carry.
+  String get id => (storedId != null && storedId!.trim().isNotEmpty)
+      ? storedId!.trim()
+      : 'custom:${name.trim().toLowerCase()}';
+
+  /// Every id this category has ever answered to.
+  ///
+  /// The stable id and each alias in id form. The CURRENT name-derived id is only
+  /// present when it is the stable id itself: after a rename it names a different
+  /// point in time, and a later category that reuses the old word must not have
+  /// its rows claimed by this one.
+  Set<String> get identityIds => {
+    id.trim().toLowerCase(),
+    for (final alias in aliases)
+      if (alias.trim().isNotEmpty) 'custom:${alias.trim().toLowerCase()}',
+  };
+
+  /// Every NAME this category has ever answered to, lowercased.
+  Set<String> get identityNames => {
+    name.trim().toLowerCase(),
+    for (final alias in aliases)
+      if (alias.trim().isNotEmpty) alias.trim().toLowerCase(),
+  };
 
   Color? get color => colorValue == null ? null : Color(colorValue!);
 
@@ -92,6 +126,8 @@ class CustomCategory {
     CategoryKind? kind,
     int? colorValue,
     String? iconKey,
+    String? storedId,
+    List<String>? aliases,
     bool clearColor = false,
     bool clearIcon = false,
   }) => CustomCategory(
@@ -99,11 +135,14 @@ class CustomCategory {
     kind: kind ?? this.kind,
     colorValue: clearColor ? null : (colorValue ?? this.colorValue),
     iconKey: clearIcon ? null : (iconKey ?? this.iconKey),
+    storedId: storedId ?? this.storedId,
+    aliases: aliases ?? this.aliases,
   );
 
   Map<String, dynamic> toJson() => {
     'name': name,
     'kind': kind.name,
+    if (storedId != null) 'id': storedId,
     if (colorValue != null) 'color': colorValue,
     if (iconKey != null) 'icon': iconKey,
     if (aliases.isNotEmpty) 'aliases': aliases,
@@ -178,6 +217,7 @@ class CustomCategoryCodec {
           if (alias is String && alias.trim().isNotEmpty && alias != name)
             alias,
     ];
+    final rawId = decoded['id'];
     return CustomCategory(
       name: name,
       kind: kind == CategoryKind.income.name
@@ -187,10 +227,13 @@ class CustomCategoryCodec {
       // An `emoji` key is READ AND IGNORED rather than treated as an icon. A
       // record written by the build that briefly offered emoji has a key here
       // this catalogue has never heard of, so it falls back to the generic
-      // sparkle -- which is exactly what it was drawing before.
+      // icon -- which is exactly what it was drawing before.
       aliases: aliases,
       iconKey: iconKey is String && CategoryIcons.isKnown(iconKey)
           ? iconKey
+          : null,
+      storedId: rawId is String && rawId.trim().isNotEmpty
+          ? rawId.trim()
           : null,
     );
   }

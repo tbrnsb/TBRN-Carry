@@ -20,10 +20,20 @@ class CsvImportPlan {
     required this.rows,
     required this.duplicates,
     required this.fileName,
+    this.placesByName = const {},
+    this.fallbackCurrency = Currency.rs,
   });
 
   /// Every parsed row, in file order, each marked valid or rejected.
   final List<ParsedCsvRow> rows;
+
+  /// Saved places by case-folded name, for [ParsedCsvRow.toTransaction].
+  ///
+  /// Held on the PLAN rather than looked up inside the converter, so the pure
+  /// parser stays testable with a hand-written map and the UI has one place to
+  /// hand the device's real places in. Never used to CREATE a place: an
+  /// unmatched name falls back to the exported coordinates.
+  final Map<String, Location> placesByName;
 
   /// Rows whose [ParsedCsvRow.dedupeKey] is already in the user's ledger.
   ///
@@ -34,13 +44,16 @@ class CsvImportPlan {
   final Set<String> duplicates;
 
   final String fileName;
+  final Currency fallbackCurrency;
+
+  bool isDuplicate(ParsedCsvRow row) =>
+      row.isValid && duplicates.contains(row.dedupeKeyFor(fallbackCurrency));
 
   List<ParsedCsvRow> get rejected =>
       rows.where((r) => !r.isValid).toList(growable: false);
 
-  List<ParsedCsvRow> get newRows => rows
-      .where((r) => r.isValid && !duplicates.contains(r.dedupeKey))
-      .toList(growable: false);
+  List<ParsedCsvRow> get newRows =>
+      rows.where((r) => r.isValid && !isDuplicate(r)).toList(growable: false);
 
   bool get isEmpty => newRows.isEmpty;
 
@@ -69,6 +82,8 @@ class CsvImportPlan {
           .toList(growable: false),
       duplicates: duplicates,
       fileName: fileName,
+      placesByName: placesByName,
+      fallbackCurrency: fallbackCurrency,
     );
   }
 
@@ -82,6 +97,8 @@ class CsvImportPlan {
     required String text,
     required List<Transaction> existing,
     required String fileName,
+    List<Location> locations = const [],
+    Currency fallbackCurrency = Currency.rs,
   }) {
     final rows = CsvParser.parse(text);
 
@@ -89,24 +106,44 @@ class CsvImportPlan {
     // LIVE and MINE already — see TransactionProvider.existingLedgerForImport —
     // so a trashed row does not block a re-import, and another participant's
     // trip expense neither blocks nor leaks.
-    final known = <String>{for (final t in existing) _keyOf(t)};
+    final known = <String>{
+      for (final t in existing) keyOf(t, fallbackCurrency: fallbackCurrency),
+    };
     final duplicates = <String>{
       for (final row in rows)
-        if (row.isValid && known.contains(row.dedupeKey)) row.dedupeKey,
+        if (row.isValid && known.contains(row.dedupeKeyFor(fallbackCurrency)))
+          row.dedupeKeyFor(fallbackCurrency),
+    };
+
+    // Case-folded by NAME. Duplicate names cannot be prevented here (places are
+    // not this importer's to police), so the last one wins, which still avoids
+    // inventing a second place on the map.
+    final placesByName = <String, Location>{
+      for (final location in locations)
+        location.name.trim().toLowerCase(): location,
     };
 
     return CsvImportPlan(
       rows: rows,
       duplicates: duplicates,
       fileName: fileName,
+      placesByName: placesByName,
+      fallbackCurrency: fallbackCurrency,
     );
   }
 
-  static String _keyOf(Transaction t) {
-    final amountPaise = (t.amount * 100).round();
-    final date = t.date.toIso8601String().substring(0, 10);
-    return '$date|$amountPaise|${t.description.trim().toLowerCase()}';
-  }
+  static String keyOf(
+    Transaction transaction, {
+    Currency fallbackCurrency = Currency.rs,
+  }) => CsvDocument.transactionKey(
+    date: transaction.date,
+    amountMinor: transaction.amountInMinorUnits,
+    category: transaction.effectiveCategoryName,
+    description: transaction.description,
+    paymentMethod: transaction.paymentMethod,
+    type: transaction.type,
+    currency: transaction.currencyOr(fallbackCurrency),
+  );
 
   /// Reads a picked file's text, tolerating an encoding surprise.
   ///

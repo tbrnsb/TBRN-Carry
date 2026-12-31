@@ -12,10 +12,24 @@ import 'package:intl/intl.dart';
 /// Every option here is a real convention somebody writes, which is what makes
 /// the list short enough to be a dropdown rather than a search field.
 enum NumberStyle {
+  /// The right grouping for the currency in force.
+  ///
+  /// `Rs. 12,34,567.89` for NPR and INR (Indian lakh/crore grouping) and
+  /// `1,234,567.89` for every other currency. This is the default, because the
+  /// app's users are mostly writing rupees and the rupee shape was the one thing
+  /// the old default got wrong.
+  auto,
+
+  /// `12,34,567.89` — Indian lakh/crore grouping, whatever the currency.
+  ///
+  /// An explicit choice for someone who wants the Indian shape even while
+  /// looking at dollars. The thousands group is three digits and every group
+  /// above it is two.
+  indian,
+
   /// `1,234,567` and `1,234,567.89` — comma thousands, dot decimal.
   ///
-  /// The default, and what the app has always written. English and the machine
-  /// format everybody meets first.
+  /// English and the machine format everybody meets first.
   commaDot,
 
   /// `1,234,567` and `1,234,567.89` read as whole units; the paise come out
@@ -50,10 +64,12 @@ extension NumberStyleX on NumberStyle {
   /// break, so a group could be split across a line and `1 234` would come out
   /// as `1` and `234` on two lines.
   String get pattern => switch (this) {
-    NumberStyle.commaDot => '#,##0.##',
+    NumberStyle.auto => '#,##0.00',
+    NumberStyle.indian => '#,##,##0.00',
+    NumberStyle.commaDot => '#,##0.00',
     NumberStyle.commaDotNoDecimals => '#,##0',
-    NumberStyle.spaceDot => '#,##0.##',
-    NumberStyle.spaceComma => '#,##0.##',
+    NumberStyle.spaceDot => '#,##0.00',
+    NumberStyle.spaceComma => '#,##0.00',
   };
 
   /// Whether the decimals are shown at all.
@@ -61,6 +77,8 @@ extension NumberStyleX on NumberStyle {
 
   /// The label in the dropdown.
   String get label => switch (this) {
+    NumberStyle.auto => 'Auto',
+    NumberStyle.indian => 'Indian',
     NumberStyle.commaDot => '1,234,567.89',
     NumberStyle.commaDotNoDecimals => '1,234,567',
     NumberStyle.spaceDot => '1 234 567.89',
@@ -69,6 +87,8 @@ extension NumberStyleX on NumberStyle {
 
   /// What the shape is called, under the label.
   String get title => switch (this) {
+    NumberStyle.auto => 'Picks the right grouping',
+    NumberStyle.indian => '12,34,567.89 grouping',
     NumberStyle.commaDot => 'Commas, dot decimal',
     NumberStyle.commaDotNoDecimals => 'Whole amounts only',
     NumberStyle.spaceDot => 'Spaces, dot decimal',
@@ -84,7 +104,11 @@ extension NumberStyleX on NumberStyle {
 /// [NumberFormat] is built per call rather than cached, because intl resolves a
 /// pattern through the CURRENT locale and caching one would freeze whichever
 /// locale happened to be in force when the cache was filled.
-String formatWith(NumberStyle style, double value) {
+String formatWith(
+  NumberStyle style,
+  double value, {
+  String currencyCode = 'NPR',
+}) {
   // A non-breaking space between groups, for the two space-separated shapes.
   // intl has no pattern character for it, so the formatted result is rewritten
   // afterwards -- which is also the only way to be sure the space is the one
@@ -94,13 +118,26 @@ String formatWith(NumberStyle style, double value) {
   // through the CURRENT locale, so on a device set to German the pattern
   // '#,##0.##' comes back as '1.234.567,89' and the rewrite below would then turn
   // the DECIMAL comma into a group separator -- '1.234.567 89'. Pinning the
-  // locale makes the four shapes mean what their labels say on every device,
-  // which is the whole point of offering them as explicit choices rather than
+  // locale makes the shapes mean what their labels say on every device, which
+  // is the whole point of offering them as explicit choices rather than
   // deferring to the locale.
-  final grouped = NumberFormat(style.pattern, 'en_US').format(value);
-  return switch (style) {
-    NumberStyle.commaDot || NumberStyle.commaDotNoDecimals => grouped,
-    NumberStyle.spaceDot => grouped.replaceAll(',', ' '),
-    NumberStyle.spaceComma => grouped.replaceAll(',', ' ').replaceAll('.', ','),
+  //
+  // AUTO resolves before the pattern is built: NPR and INR use the Indian
+  // lakh/crore grouping, every other code uses three-digit groups. [indian] is
+  // the explicit always-Indian option and ignores [currencyCode].
+  final code = currencyCode.trim().toUpperCase();
+  final indianCurrency = code == 'NPR' || code == 'INR';
+  final resolved = style == NumberStyle.auto
+      ? (indianCurrency ? NumberStyle.indian : NumberStyle.commaDot)
+      : style;
+  final grouped = NumberFormat(resolved.pattern, 'en_US').format(value);
+  return switch (resolved) {
+    NumberStyle.auto ||
+    NumberStyle.indian ||
+    NumberStyle.commaDot ||
+    NumberStyle.commaDotNoDecimals => grouped,
+    NumberStyle.spaceDot => grouped.replaceAll(',', '\u00A0'),
+    NumberStyle.spaceComma =>
+      grouped.replaceAll(',', '\u00A0').replaceAll('.', ','),
   };
 }

@@ -8,10 +8,18 @@ import 'package:daily_companion/providers/budget_provider.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
+import 'package:daily_companion/services/app_haptics.dart';
 import 'package:daily_companion/theme/app_theme.dart';
 import 'package:daily_companion/theme/app_chart_colors.dart';
+import 'package:daily_companion/theme/app_tokens.dart';
 import 'package:daily_companion/utils/format.dart';
 import 'package:daily_companion/widgets/widgets.dart';
+import 'package:daily_companion/widgets/edition.dart';
+
+import '../reviews/reviews_screen.dart';
+import 'money_plan_screen.dart';
+import 'savings_section.dart';
+import '../../utils/civil_calendar.dart';
 
 /// Budgets, in two scopes that never mix: an app-level limit per expense
 /// category, and one optional limit per trip.
@@ -20,7 +28,63 @@ import 'package:daily_companion/widgets/widgets.dart';
 /// screen holds no totals of its own, so adding an expense moves the bar and
 /// nothing has to be recomputed here.
 class BudgetsScreen extends StatefulWidget {
-  const BudgetsScreen({super.key});
+  const BudgetsScreen({
+    super.key,
+    this.initialPeriod = BudgetPeriod.month,
+    this.initialAnchor,
+  });
+  final BudgetPeriod initialPeriod;
+  final DateTime? initialAnchor;
+
+  static Future<void> open(BuildContext context, {Uri? reminder}) {
+    final period = BudgetPeriod.values
+        .where((p) => p.name == reminder?.queryParameters['period'])
+        .firstOrNull;
+    final date = DateTime.tryParse(reminder?.queryParameters['anchor'] ?? '');
+    return Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => BudgetsScreen(
+          initialPeriod: period ?? BudgetPeriod.month,
+          initialAnchor: date != null && CivilCalendar.supported(date)
+              ? date
+              : null,
+        ),
+      ),
+    );
+  }
+
+  static Future<void> editCategoryLimit(
+    BuildContext context, {
+    required CategoryMeta meta,
+    BudgetPeriod period = BudgetPeriod.month,
+    DateTime? anchor,
+  }) async {
+    final budgets = context.read<BudgetProvider>();
+    final ledger = context.read<TransactionProvider>();
+    final readingDate = anchor ?? DateTime.now();
+    final spending = ledger.spendIndex(period: period, anchor: readingDate);
+    final current = budgets.limitFor(label: meta.id, period: period);
+    final result = await showModalBottomSheet<double?>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _LimitEditor(
+        title: meta.name,
+        current: current,
+        currencySymbol: ledger.currency.symbol,
+        spent: isAllCategories(meta.id)
+            ? spending.total
+            : spending.forCategoryId(meta.id),
+        period: period,
+        window: period.window(readingDate),
+      ),
+    );
+    if (result == null || !context.mounted) return;
+    await budgets.setLimit(
+      label: meta.id,
+      amount: result < 0 ? null : result,
+      period: period,
+    );
+  }
 
   @override
   State<BudgetsScreen> createState() => _BudgetsScreenState();
@@ -44,11 +108,25 @@ Set<String> get _builtInCategoryIds => {
 /// Whether [id] is one of the app's own categories rather than the user's.
 bool isBuiltInCategory(String id) => _builtInCategoryIds.contains(id);
 
+/// The pseudo-category for "no category chosen".
+///
+/// Tinted from the scheme rather than pinned in a [CategoryMeta] literal: this
+/// is a row that means "everything", so it wears the app's own neutral ink and
+/// follows the palette.
+CategoryMeta allCategoriesMeta(ColorScheme scheme) => CategoryMeta(
+  id: allCategoriesKey,
+  name: 'All categories',
+  icon: Icons.pie_chart_outline_rounded,
+  color: scheme.onSurfaceVariant,
+  popularity: 0,
+);
+
 class _BudgetsScreenState extends State<BudgetsScreen> {
   /// The primary control. A limit belongs to a period, so the period decides
   /// which limit you are looking at and which spending it is measured against;
   /// it is not a filter over a list of every category at once.
-  BudgetPeriod _period = BudgetPeriod.month;
+  late BudgetPeriod _period = widget.initialPeriod;
+  final _chosenAnchors = <BudgetPeriod, DateTime>{};
 
   /// The secondary control, and the ONLY category control on this screen.
   ///
@@ -58,25 +136,10 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
   /// version listed every category with a bar and no way to tell which was the
   /// subject, which is a dashboard, not a budget.
   ///
-  /// Held as a [CategoryMeta.id] rather than an [ExpenseCategory], because a
-  /// custom category the user typed into an expense has no enum value at all —
-  /// it is `ExpenseCategory.other` plus a name. Keying the control by the enum
-  /// made those categories unbudgetable and invisible here.
-  ///
-  /// [allCategoriesKey] is the default: "All" is the honest first thing to
-  /// show, because a cap on total spending in the period is what most people
-  /// mean, and it used to be unreachable.
-  String _categoryId = allCategoriesKey;
-
   /// Whether the trip budgets are open. Closed by default: they are secondary,
   /// and a list of trips above the fold pushes the primary reading off it.
   bool _tripsOpen = false;
 
-  /// Which budgets have already raised a notification.
-  ///
-  /// Held here rather than in the provider because only the screen can see that
-  /// a notification has gone out, and re-notifying on every rebuild would make
-  /// the app nag the same overspend every time the user scrolled.
   /// The built-in expense categories, in the app's own order.
   List<CategoryMeta> get _builtInMetas => [
     for (final category in budgetableCategories())
@@ -98,7 +161,7 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
   /// disagree about the id for the same category: spending keys it as
   /// `suggested:coffee` because the registry gives a recognised name its own
   /// icon, while the recent-typed list holds the bare name. A set of ids
-  /// therefore held BOTH, and the device showed "Coffee" twice in the dropdown —
+  /// therefore held BOTH, and the device showed "Coffee" twice in the list —
   /// two entries, two different budgets, one category.
   ///
   /// Sorted by name so the list does not reshuffle as amounts change; a control
@@ -118,6 +181,10 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
       byName.putIfAbsent(name.toLowerCase(), () => key);
     }
     // Then the recent names, only filling gaps.
+    for (final category in CategoryRegistry.customCategories) {
+      if (category.kind != CategoryKind.expense) continue;
+      byName.putIfAbsent(category.name.toLowerCase(), () => category.id);
+    }
     for (final raw in transactions.recentCustomCategories) {
       final name = raw.trim();
       if (name.isEmpty || isBuiltInCategory(name)) continue;
@@ -131,7 +198,7 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
     return metas;
   }
 
-  /// Every budgetable category, in the order the dropdown shows them.
+  /// Every budgetable category, in the order the spend section draws them.
   ///
   /// The user's own categories are in the list because a category typed into an
   /// expense has to be budgetable, or the money is real and unaccountable. And
@@ -145,35 +212,17 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
     ..._customMetas(index, transactions),
   ], isOther: (m) => m.id == CategoryRegistry.otherId);
 
-  /// The meta for a stored category id, including the "all" sentinel.
-  ///
-  /// Falls back to a neutral "all" meta rather than the last enum entry, so a
-  /// limit saved against a category the app no longer offers still READS as
-  /// something rather than silently becoming a different category's budget.
-  CategoryMeta _metaFor(String id, ColorScheme scheme) {
-    if (isAllCategories(id)) return _allCategoriesMeta(scheme);
-    return CategoryRegistry.metaById(id) ?? _allCategoriesMeta(scheme);
-  }
-
   /// The pseudo-category for "no category chosen".
   ///
-  /// Its colour is a warm brown that reads as "unremarkable" against TBRN's
-  /// cream and as a smudge on Gruvbox's grey, Catppuccin's blue and
-  /// Solitude's blue-grey — it is a TBRN literal in a screen that otherwise
+  /// Its colour is a warm brown that reads as "unremarkable" against the
+  /// original cream page and as a smudge on Gruvbox's grey, Catppuccin's blue and
+  /// Solitude's blue-grey — it is a fixed literal in a screen that otherwise
   /// takes everything from the scheme.
   ///
   /// Tinted from the scheme here rather than in the [CategoryMeta] literal,
   /// because `const` is exactly what made it fixed: this is a row that means
   /// "everything", so it wears the app's own neutral ink. The row resolves it
   /// per surface through `AppCategorySurfaces.on`.
-  static CategoryMeta _allCategoriesMeta(ColorScheme scheme) => CategoryMeta(
-    id: allCategoriesKey,
-    name: 'All categories',
-    icon: Icons.pie_chart_outline_rounded,
-    color: scheme.onSurfaceVariant,
-    popularity: 0,
-  );
-
   @override
   Widget build(BuildContext context) {
     final transactions = context.watch<TransactionProvider>();
@@ -182,16 +231,198 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
       (s) => s.currency.symbol,
     );
     final theme = Theme.of(context);
+    final now = DateTime.now();
 
-    final index = transactions.spendIndex(period: _period);
+    // Day and Week measure NOW — today, and the week containing today — so a
+    // budget judged on the 20th must not be fed the 1st. Month and Year follow
+    // the month being browsed, not the wall clock: browsing to March should
+    // judge March's limit against March's spending. The SAME anchor goes to
+    // the index and to the window, so the label, the range line and the total
+    // all agree.
+    final routeAnchor = _period == widget.initialPeriod
+        ? widget.initialAnchor
+        : null;
+    final anchor =
+        _chosenAnchors[_period] ??
+        routeAnchor ??
+        switch (_period) {
+          BudgetPeriod.day || BudgetPeriod.week => now,
+          BudgetPeriod.month =>
+            transactions.selectedDay ??
+                (DateUtils.isSameMonth(transactions.currentMonth, now)
+                    ? now
+                    : transactions.currentMonth ?? now),
+          BudgetPeriod.year => transactions.currentMonth ?? now,
+        };
+    final index = transactions.spendIndex(period: _period, anchor: anchor);
     final journeyLabels = {
       for (final journey in journeys.journeys) journey.id: journey.title,
     };
 
-    // Anchored on the month being browsed, not the wall clock: browsing to March
-    // should judge March's limit against March's spending.
-    final anchor = transactions.currentMonth ?? DateTime.now();
-    final window = _period.window(DateTime(anchor.year, anchor.month));
+    final window = _period.window(anchor);
+
+    final scheme = theme.colorScheme;
+    final range = Row(
+      children: [
+        Expanded(
+          child: Text(
+            _rangeLabel(window.start, window.end, _period),
+            key: const ValueKey('budget-range-label'),
+            style: isDaypass
+                ? theme.textTheme.titleMedium?.copyWith(color: scheme.onPrimary)
+                : theme.textTheme.headlineSmall,
+          ),
+        ),
+        if (_period == BudgetPeriod.month || _period == BudgetPeriod.year) ...[
+          IconButton(
+            tooltip: 'Previous budget ${_period.name}',
+            color: isDaypass ? scheme.onPrimary : null,
+            disabledColor: isDaypass
+                ? scheme.onPrimary.withValues(alpha: .44)
+                : null,
+            onPressed: CivilCalendar.supported(shiftDay(window.start, -1))
+                ? () {
+                    AppHaptics.select();
+                    setState(
+                      () =>
+                          _chosenAnchors[_period] = shiftDay(window.start, -1),
+                    );
+                  }
+                : null,
+            icon: const Icon(Icons.chevron_left_rounded),
+          ),
+          IconButton(
+            tooltip: 'Next budget ${_period.name}',
+            color: isDaypass ? scheme.onPrimary : null,
+            disabledColor: isDaypass
+                ? scheme.onPrimary.withValues(alpha: .44)
+                : null,
+            onPressed: window.end.isAfter(now)
+                ? null
+                : () {
+                    AppHaptics.select();
+                    setState(() => _chosenAnchors[_period] = window.end);
+                  },
+            icon: const Icon(Icons.chevron_right_rounded),
+          ),
+        ],
+      ],
+    );
+
+    final periods = PeriodTabs<BudgetPeriod>(
+      key: const ValueKey('budget-period-control'),
+      values: const [
+        BudgetPeriod.day,
+        BudgetPeriod.week,
+        BudgetPeriod.month,
+        BudgetPeriod.year,
+      ],
+      selected: _period,
+      labelOf: (period) => period.shortLabel,
+      onChanged: (period) {
+        AppHaptics.select();
+        setState(() => _period = period);
+      },
+    );
+    final savings = SavingsSection(
+      period: _period.toSavingsPeriod,
+      anchor: anchor,
+      onOpenPots: () => MoneyPlanScreen.open(context, tab: 1),
+    );
+    final categories = _orderedCategories(index, transactions);
+    final all = allCategoriesMeta(scheme);
+    final total = _CategoryLine(
+      meta: all,
+      spent: index.total,
+      period: _period,
+      anchor: anchor,
+      currencySymbol: currency,
+      storageKey: BudgetKey.forCategory(all.id, _period).raw,
+      isAll: true,
+    );
+    final spending = _SpendBudgetsSection(
+      index: index,
+      period: _period,
+      anchor: anchor,
+      currencySymbol: currency,
+      categories: categories,
+    );
+    final review = _period == BudgetPeriod.month || _period == BudgetPeriod.year
+        ? TextButton.icon(
+            icon: const Icon(Icons.auto_stories_outlined),
+            label: Text(
+              _period == BudgetPeriod.year
+                  ? 'Year in review'
+                  : 'Monthly review',
+            ),
+            onPressed: () => ReviewsScreen.open(
+              context,
+              annual: _period == BudgetPeriod.year,
+              initialDate: anchor,
+              annualCalendar: _period == BudgetPeriod.year
+                  ? CivilCalendar.ad
+                  : null,
+            ),
+          )
+        : null;
+    final trips = Builder(
+      builder: (context) {
+        final budgets = context.watch<BudgetProvider>();
+        final indexes = {transactions.currency: index};
+        BudgetSpendIndex tripIndex(String id) {
+          final unit = budgets.tripCurrency(id, _period, transactions.currency);
+          return indexes.putIfAbsent(
+            unit,
+            () => transactions.spendIndex(
+              period: _period,
+              anchor: anchor,
+              currency: unit,
+            ),
+          );
+        }
+
+        final anyTripOver = journeys.journeys.any(
+          (journey) => BudgetStatus(
+            label: journey.title,
+            limit: budgets.limitFor(
+              scope: journey.id,
+              label: journey.id,
+              period: _period,
+            ),
+            spent: tripIndex(journey.id).forJourney(journey.id),
+            period: _period,
+          ).isOverspent,
+        );
+        final open = _tripsOpen || anyTripOver;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _DisclosureRow(
+              key: const ValueKey('budget-trips-toggle'),
+              label: 'Trip budgets (${journeys.journeys.length})',
+              open: open,
+              onTap: () => setState(() => _tripsOpen = !_tripsOpen),
+            ),
+            if (open) ...[
+              const SizedBox(height: AppSpacing.xs),
+              _JourneyBudgets(
+                tripIndex: tripIndex,
+                period: _period,
+                window: window,
+                journeyLabels: journeyLabels,
+                currencySymbol: currency,
+              ),
+            ],
+          ],
+        );
+      },
+    );
+    final plan = TextButton.icon(
+      onPressed: () => MoneyPlanScreen.open(context),
+      icon: const Icon(Icons.account_balance_wallet_outlined),
+      label: const Text('Money plan'),
+    );
+    final shortcuts = Wrap(spacing: AppSpacing.xs, children: [plan, ?review]);
 
     return Scaffold(
       appBar: AppBar(
@@ -201,124 +432,116 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
       body: ListView(
         padding: AppSpacing.screenPadding,
         children: [
-          // THE PRIMARY CONTROL. Full width, above the fold, with the range it
-          // resolves to underneath so "This week" is never a label the user has
-          // to interpret. The range comes from [BudgetPeriodX.window] and is not
-          // recomputed here: a second window implementation is a second answer
-          // to "which days is this".
-          SegmentedButton<BudgetPeriod>(
-            key: const ValueKey('budget-period-control'),
-            segments: [
-              for (final period in BudgetPeriod.values)
-                ButtonSegment<BudgetPeriod>(
-                  value: period,
-                  label: Text(period.shortLabel),
+          if (isDaypass) ...[
+            Material(
+              color: scheme.primary,
+              borderRadius: BorderRadius.circular(20),
+              clipBehavior: Clip.antiAlias,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    range,
+                    Divider(color: scheme.onPrimary.withValues(alpha: .25)),
+                    total,
+                    if (index.total > 0)
+                      _SpendingStrip(index: index, categories: categories),
+                  ],
                 ),
-            ],
-            selected: {_period},
-            onSelectionChanged: (selection) {
-              // Change the period, not the category: the category was the
-              // subject and the period is the lens. Keeping the selection means
-              // switching month to week re-reads the SAME food budget, which is
-              // the comparison a user makes.
-              setState(() => _period = selection.first);
-            },
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            _rangeLabel(window.start, window.end, _period),
-            key: const ValueKey('budget-range-label'),
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.md),
-
-          // The label is its OWN line, not a floating `labelText`.
-          //
-          // A floating label rides the field's border, and with a prefix icon in
-          // this decoration the device showed "Category" half-buried under the
-          // top edge. A label above the control cannot collide with it at any
-          // width, and it reads the same way the period range above does.
-          Text(
-            'Category',
-            style: theme.textTheme.labelLarge?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.xxs),
-          // THE ONE SECONDARY SELECTOR. A dropdown, not chips AND not a list of
-          // every category: two category controls is one too many, and a chip
-          // row for ~18 categories wraps to three lines and buries the reading.
-          DropdownButtonFormField<String>(
-            key: const ValueKey('budget-category-select'),
-            initialValue: _categoryId,
-            decoration: InputDecoration(
-              prefixIcon: Icon(
-                _metaFor(_categoryId, theme.colorScheme).icon,
-                size: 18,
               ),
             ),
-            items: [
-              // "All" first, because a limit on the period's TOTAL is the
-              // honest default and a list that starts with Food is not.
-              DropdownMenuItem<String>(
-                value: allCategoriesKey,
-                child: Text('All categories'),
-              ),
-              // Then ONE list, not two, so `othersLast` can do its job.
-              //
-              // Built-ins and the user's own categories were appended as separate
-              // groups, so the Other bucket -- last of the built-ins -- ended up
-              // in the MIDDLE of the whole list with a custom category after it.
-              // That is the one row which leads somewhere else rather than naming
-              // a thing, and it has to be the last thing in every list.
-              for (final meta in _orderedCategories(index, transactions))
-                DropdownMenuItem<String>(
-                  value: meta.id,
-                  child: Text(meta.name),
-                ),
-            ],
-            onChanged: (id) {
-              if (id == null) return;
-              setState(() => _categoryId = id);
-            },
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          _CategoryBudget(
-            index: index,
-            period: _period,
-            categoryId: _categoryId,
-            currencySymbol: currency,
-            meta: _metaFor(_categoryId, theme.colorScheme),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          // The total stays, because it is the context for the one reading above
-          // it: a food limit of 2000 means little without knowing the month total.
-          Text(
-            '${AppFormat.money(index.total, symbol: currency)} spent in total',
-            key: const ValueKey('budget-total-line'),
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.lg),
-
-          // Trips stay REACHABLE and period-aware, but secondary: behind a
-          // disclosure, because a trip's costs are the trip's and they never sum
-          // into a category reading.
-          _TripsDisclosure(
-            open: _tripsOpen,
-            onToggle: () => setState(() => _tripsOpen = !_tripsOpen),
-          ),
-          if (_tripsOpen) ...[
+            const SizedBox(height: AppSpacing.xs),
+            periods,
+            shortcuts,
             const SizedBox(height: AppSpacing.sm),
-            _JourneyBudgets(
-              index: index,
-              period: _period,
-              journeyLabels: journeyLabels,
-              currencySymbol: currency,
+            spending,
+            const SizedBox(height: AppSpacing.md),
+            const Divider(height: 20),
+            savings,
+            const Divider(height: 26),
+            trips,
+          ] else ...[
+            range,
+            periods,
+            const SizedBox(height: 14),
+            Material(
+              color: scheme.surfaceContainerLowest,
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    total,
+                    if (index.total > 0) ...[
+                      const Divider(height: 20),
+                      Text('Share of spending', style: AppType.meta(scheme)),
+                      const SizedBox(height: 6),
+                      for (final item
+                          in (categories
+                                  .where((e) => index.forCategoryId(e.id) > 0)
+                                  .toList()
+                                ..sort(
+                                  (a, b) => index
+                                      .forCategoryId(b.id)
+                                      .compareTo(index.forCategoryId(a.id)),
+                                ))
+                              .take(3))
+                        InkWell(
+                          onTap: () => BudgetsScreen.editCategoryLimit(
+                            context,
+                            meta: item,
+                            period: _period,
+                            anchor: anchor,
+                          ),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 48),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  flex: 4,
+                                  child: Text(
+                                    item.name,
+                                    style: AppType.rowTitle(scheme),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  flex: 5,
+                                  child: LinearProgressIndicator(
+                                    value:
+                                        (index.forCategoryId(item.id) /
+                                                index.total)
+                                            .clamp(0, 1),
+                                    minHeight: 7,
+                                    color: scheme.primary,
+                                    backgroundColor:
+                                        scheme.surfaceContainerHighest,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  '${(100 * index.forCategoryId(item.id) / index.total).round()}%',
+                                  style: AppType.label(scheme),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
             ),
+            const SizedBox(height: AppSpacing.sm),
+            shortcuts,
+            const Divider(height: 28),
+            savings,
+            const Divider(height: 28),
+            spending,
+            const Divider(height: 26),
+            trips,
           ],
         ],
       ),
@@ -326,134 +549,530 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
   }
 
   String _rangeLabel(DateTime start, DateTime end, BudgetPeriod period) {
-    final lastDay = end.subtract(const Duration(days: 1));
-    return switch (period) {
-      BudgetPeriod.month => DateFormat.yMMMM().format(start),
-      BudgetPeriod.week =>
-        '${DateFormat.MMMd().format(start)} – ${DateFormat.MMMd().format(lastDay)}',
-      BudgetPeriod.year => DateFormat.y().format(start),
-    };
+    switch (period) {
+      case BudgetPeriod.day:
+        return DateUtils.isSameDay(start, DateTime.now())
+            ? 'Today'
+            : AppFormat.shortDate(start);
+      case BudgetPeriod.month:
+        return BudgetCalendar.current.monthLabel((start: start, end: end));
+      case BudgetPeriod.week:
+        final lastDay = shiftDay(end, -1);
+        return '${displayDay(start, DateFormat.MMMd(), year: false)} – ${displayDay(lastDay, DateFormat.MMMd(), year: false)}';
+      case BudgetPeriod.year:
+        final year = DateFormat.y().format(start);
+        return CivilCalendar.display == CivilCalendar.bs ? '$year AD' : year;
+    }
   }
 }
 
-/// One app-level category budget: the subject of the screen.
+/// The screen's one period, read through the section that needs it.
 ///
-/// A single reading rather than a list of every category, and it takes the
-/// PERIOD's own limit for that category, so switching week/month/year re-reads
-/// the same subject through a different lens instead of silently showing another
-/// category's number.
-class _CategoryBudget extends StatelessWidget {
-  const _CategoryBudget({
+/// Savings has no week of its own, so a Week pick shows the month target — the
+/// row itself says "This month", so the reading never claims to be a week.
+extension _BudgetPeriodToSavings on BudgetPeriod {
+  SavingsPeriod get toSavingsPeriod => switch (this) {
+    BudgetPeriod.day => SavingsPeriod.day,
+    BudgetPeriod.week => SavingsPeriod.month,
+    BudgetPeriod.month => SavingsPeriod.month,
+    BudgetPeriod.year => SavingsPeriod.year,
+  };
+}
+
+/// The spend budgets, as ONE LINE PER CATEGORY.
+///
+/// The list used to give every category a bar, a caption and its own Set limit
+/// button — one and a half screens of controls above the trip section, most of
+/// it for categories with no money and no limit. The reading is a leader row
+/// now: dot, name, dots, amount. The row itself is the control — tapping it
+/// opens the same limit editor the button used to — so the screen has one
+/// affordance per fact instead of one per line.
+///
+/// ORDER: categories with money or a limit come first, because those are the
+/// only ones with a reading; the rest collapse under "Other categories (N)".
+/// The aggregate leads at all times: the total is the context for every row
+/// below it.
+class _SpendBudgetsSection extends StatefulWidget {
+  const _SpendBudgetsSection({
     required this.index,
     required this.period,
-    required this.categoryId,
+    required this.anchor,
     required this.currencySymbol,
-    required this.meta,
+    required this.categories,
   });
 
   final BudgetSpendIndex index;
   final BudgetPeriod period;
-
-  /// A [CategoryMeta.id], or [allCategoriesKey].
-  final String categoryId;
+  final DateTime anchor;
   final String currencySymbol;
 
-  /// Resolved by the caller, so the dropdown's icon and the row's icon cannot be
-  /// two different categories.
-  final CategoryMeta meta;
+  /// Every budgetable category, in the registry's order (Other last).
+  final List<CategoryMeta> categories;
+
+  @override
+  State<_SpendBudgetsSection> createState() => _SpendBudgetsSectionState();
+}
+
+class _SpendBudgetsSectionState extends State<_SpendBudgetsSection> {
+  /// Closed by default: an unspent, unlimited category is not a reading, it
+  /// is a list of everything the user has not done.
+  bool _othersOpen = false;
 
   @override
   Widget build(BuildContext context) {
     final budgets = context.watch<BudgetProvider>();
+    final scheme = Theme.of(context).colorScheme;
 
-    // "All" is a limit on the period's TOTAL, not a slice of it — the same
-    // number the card above reports, which is what makes it the honest default.
-    final all = isAllCategories(categoryId);
-    final spent = all ? index.total : index.forCategoryId(categoryId);
+    bool hasReading(CategoryMeta meta) =>
+        widget.index.forCategoryId(meta.id) > 0 ||
+        budgets.hasLimit(label: meta.id, period: widget.period);
 
-    return _BudgetRow(
-      storageKey: BudgetKey.forCategory(categoryId, period).raw,
-      icon: meta.icon,
-      // Resolved against the `flat` tier, because this row IS a flat surface
-      // (see `_BudgetRow`'s AppSurface below). It was a TBRN warm-brown literal
-      // for "All categories", painted on all four palettes.
-      colour: AppCategorySurfaces.on(
-        meta,
-        Theme.of(context).colorScheme,
-        tier: AppSurfaceTier.flat,
-      ),
-      title: meta.name,
-      limit: budgets.limitFor(label: categoryId, period: period),
-      hasLimit: budgets.hasLimit(label: categoryId, period: period),
-      spent: spent,
-      period: period,
-      currencySymbol: currencySymbol,
-      // "Your own category" for anything that is not a built-in, decided the
-      // same way the list decides it. Testing the `custom:` prefix here missed
-      // every suggested one, which is the same mistake the list had.
-      subtitle: all
-          ? 'Everything, every category'
-          : !isBuiltInCategory(meta.id)
-          ? 'Your own category'
-          : null,
-      onChanged: (amount) async {
-        await budgets.setLimit(
-          label: categoryId,
-          amount: amount,
-          period: period,
-        );
-      },
+    final active = [
+      for (final meta in widget.categories)
+        if (hasReading(meta)) meta,
+    ];
+    final others = [
+      for (final meta in widget.categories)
+        if (!hasReading(meta)) meta,
+    ];
+
+    String storageKeyOf(CategoryMeta meta) =>
+        BudgetKey.forCategory(meta.id, widget.period).raw;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(
+            'Spend budgets',
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        if (active.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+            child: Text(
+              'No category activity for this period.',
+              style: AppType.meta(scheme),
+            ),
+          ),
+        if (active.isNotEmpty) ...[
+          for (final meta in active)
+            _CategoryLine(
+              meta: meta,
+              spent: widget.index.forCategoryId(meta.id),
+              period: widget.period,
+              anchor: widget.anchor,
+              currencySymbol: widget.currencySymbol,
+              storageKey: storageKeyOf(meta),
+            ),
+        ],
+        if (others.isNotEmpty) ...[
+          const SizedBox(height: AppSpacing.xs),
+          // THE REST, one disclosure. The count is the fact that says whether
+          // opening it is worth a tap; the rows are identical when it is.
+          _DisclosureRow(
+            key: const ValueKey('budget-other-toggle'),
+            label: 'Other categories (${others.length})',
+            open: _othersOpen,
+            onTap: () => setState(() => _othersOpen = !_othersOpen),
+          ),
+          if (_othersOpen)
+            for (final meta in others)
+              _CategoryLine(
+                meta: meta,
+                spent: widget.index.forCategoryId(meta.id),
+                period: widget.period,
+                anchor: widget.anchor,
+                currencySymbol: widget.currencySymbol,
+                storageKey: storageKeyOf(meta),
+              ),
+        ],
+      ],
     );
   }
 }
 
-/// Trips, collapsed.
-///
-/// A disclosure rather than a section, so the primary reading stays above the
-/// fold. It carries the count so a collapsed section is not indistinguishable
-/// from an empty one.
-class _TripsDisclosure extends StatelessWidget {
-  const _TripsDisclosure({required this.open, required this.onToggle});
+class _SpendingStrip extends StatelessWidget {
+  const _SpendingStrip({required this.index, required this.categories});
 
-  final bool open;
-  final VoidCallback onToggle;
+  final BudgetSpendIndex index;
+  final List<CategoryMeta> categories;
 
   @override
   Widget build(BuildContext context) {
-    final journeys = context.watch<JourneyProvider>();
-    final theme = Theme.of(context);
-    final count = journeys.journeys.length;
-
-    return AppSurface(
-      tier: AppSurfaceTier.flat,
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.sm,
-        vertical: AppSpacing.xxs,
-      ),
-      child: Row(
+    final scheme = Theme.of(context).colorScheme;
+    final amounts = [
+      for (final category in categories)
+        if (index.forCategoryId(category.id) > 0)
+          (category: category, amount: index.forCategoryId(category.id)),
+    ];
+    if (amounts.isEmpty) return const SizedBox.shrink();
+    amounts.sort((a, b) => b.amount.compareTo(a.amount));
+    final biggest = amounts.first;
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Icon(
-            Icons.luggage_rounded,
-            size: 18,
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-          const SizedBox(width: AppSpacing.xs),
-          Expanded(
-            child: Text(
-              count == 0 ? 'Trip budgets' : 'Trip budgets ($count)',
-              style: theme.textTheme.titleSmall,
+          Semantics(
+            label: 'Spending by category',
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: SizedBox(
+                height: 12,
+                child: Row(
+                  children: [
+                    for (final share in amounts)
+                      Expanded(
+                        flex: (10000 * share.amount / index.total).ceil(),
+                        child: Tooltip(
+                          message:
+                              '${share.category.name} · ${(100 * share.amount / index.total).round()}%',
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: share.category.color,
+                              border: Border(
+                                right: BorderSide(
+                                  color: scheme.primary,
+                                  width: 1,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
-          IconButton(
-            key: const ValueKey('budget-trips-toggle'),
-            tooltip: open ? 'Hide trip budgets' : 'Show trip budgets',
-            onPressed: onToggle,
-            icon: Icon(
-              open ? Icons.expand_less_rounded : Icons.expand_more_rounded,
-            ),
+          const SizedBox(height: 8),
+          Text(
+            '${biggest.category.name} · ${(100 * biggest.amount / index.total).round()}% of spending',
+            style: Theme.of(context).textTheme.labelMedium
+                ?.copyWith(color: scheme.onPrimary),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// One flat disclosure row: a label, a chevron, no card, no leader dots.
+///
+/// "Other categories" and "Trip budgets" are the same control. Sharing it
+/// means the two disclosures cannot disagree about height, ink or tap target.
+class _DisclosureRow extends StatelessWidget {
+  const _DisclosureRow({
+    super.key,
+    required this.label,
+    required this.open,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool open;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = AppTokens.of(context);
+
+    return InkWell(
+      borderRadius: AppRadii.controlRadius,
+      onTap: () {
+        AppHaptics.select();
+        onTap();
+      },
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Row(
+          children: [
+            Expanded(child: Text(label, style: AppType.label(scheme))),
+            Icon(
+              open ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+              size: 20,
+              color: tokens.textSecondary,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The bar and the sentence that go under a budget's amount.
+///
+/// One widget for the category rows and the trip rows, because "how much is
+/// left" is the same fact on both. A category prints the short reading
+/// ("Rs. 750.00 left", right-aligned under its amount); a trip keeps the longer
+/// sentence and the Edit limit button. The colour is the state: primary while
+/// there is room, warning from 80%, expense once the limit is passed.
+class _BudgetMeter extends StatelessWidget {
+  const _BudgetMeter({
+    required this.storageKey,
+    required this.status,
+    required this.currencySymbol,
+    this.trailing,
+    this.compact = false,
+  });
+
+  final String storageKey;
+  final BudgetStatus status;
+  final String currencySymbol;
+  final Widget? trailing;
+
+  /// True for a spend-category row: the caption sits under the amount, with no
+  /// second control on the line.
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = AppTokens.of(context);
+
+    String money(double value) =>
+        AppFormat.money(value, symbol: currencySymbol);
+
+    final caption = compact
+        ? status.isOverspent
+              ? 'Over budget: ${money(status.spent - status.limit!)}'
+              : 'Budget left: ${money(status.remaining)}'
+        : status.describe(money);
+
+    // Near and over are DIFFERENT states, not two shades of red. The warning
+    // tone is the "last fifth" signal; the expense tone is the passed limit.
+    final stateInk = status.isOverspent
+        ? tokens.expense
+        : status.isNearLimit
+        ? tokens.warning
+        : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        AppProgressBar(
+          key: ValueKey('budget-bar-$storageKey'),
+          value: status.progress,
+          minHeight: AppSpacing.xxs,
+          color: stateInk ?? tokens.primary,
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                caption,
+                key: ValueKey('budget-caption-$storageKey'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: compact ? TextAlign.end : TextAlign.start,
+                style: AppType.meta(scheme).copyWith(color: stateInk),
+              ),
+            ),
+            ?trailing,
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// One budget, as a single leader line.
+///
+/// The dot is the category, the name is the subject, the leader is the
+/// receipt language, the amount is the reading. A category with no limit and
+/// nothing spent has no amount to report — it says "No limit" in the muted
+/// tone rather than a zero that reads like a budget of zero.
+class _CategoryLine extends StatelessWidget {
+  const _CategoryLine({
+    required this.meta,
+    required this.spent,
+    required this.period,
+    required this.anchor,
+    required this.currencySymbol,
+    required this.storageKey,
+    this.isAll = false,
+  });
+
+  final CategoryMeta meta;
+  final double spent;
+  final BudgetPeriod period;
+  final DateTime anchor;
+  final String currencySymbol;
+  final String storageKey;
+
+  /// True for the all-categories total, whose spend figure is the one total on
+  /// the screen and therefore carries [ValueKey('budget-total-line')].
+  final bool isAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final budgets = context.watch<BudgetProvider>();
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = AppTokens.of(context);
+
+    final limit = budgets.limitFor(label: meta.id, period: period);
+    final hasLimit = budgets.hasLimit(label: meta.id, period: period);
+    final status = BudgetStatus(
+      label: meta.name,
+      limit: limit,
+      spent: spent,
+      period: period,
+    );
+
+    // Resolved against the `flat` tier: the row is on the page, not a card.
+    final colour = AppCategorySurfaces.on(
+      meta,
+      scheme,
+      tier: AppSurfaceTier.flat,
+    );
+
+    // The aggregate always prints its total: it is the period's reading, not a
+    // category that may have neither a limit nor money. "No limit" belongs to
+    // a category whose row would otherwise print a zero.
+    final showNoLimit = !isAll && !hasLimit && spent == 0;
+
+    if (isAll && isDaypass) {
+      final theme = Theme.of(context);
+      final foreground = scheme.onPrimary;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: ValueKey(
+              hasLimit ? 'budget-tune-$storageKey' : 'budget-edit-$storageKey',
+            ),
+            borderRadius: BorderRadius.circular(8),
+            onTap: () {
+              AppHaptics.tap();
+              BudgetsScreen.editCategoryLimit(
+                context,
+                meta: meta,
+                period: period,
+                anchor: anchor,
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'All categories',
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: foreground,
+                          ),
+                        ),
+                        Text(
+                          AppFormat.money(spent, symbol: currencySymbol),
+                          key: const ValueKey('budget-total-line'),
+                          style: theme.textTheme.headlineMedium?.copyWith(
+                            color: foreground,
+                            fontFeatures: AppType.tabularFigures,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.tune_rounded, color: foreground),
+                ],
+              ),
+            ),
+          ),
+          if (hasLimit)
+            Material(
+              color: scheme.surface,
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: _BudgetMeter(
+                  storageKey: storageKey,
+                  status: status,
+                  currencySymbol: currencySymbol,
+                  compact: true,
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        LeaderRow(
+          key: ValueKey(
+            hasLimit ? 'budget-tune-$storageKey' : 'budget-edit-$storageKey',
+          ),
+          // Flush with the page's own 16dp content edge: the disclosure rows
+          // above and below carry their chevrons at that edge, and amounts
+          // sitting 16dp further in made the section look ragged on the right.
+          horizontalPadding: 0,
+          onTap: () => BudgetsScreen.editCategoryLimit(
+            context,
+            meta: meta,
+            period: period,
+            anchor: anchor,
+          ),
+          // Centred on the label's reading line. The Row baseline-aligns the
+          // text and top-aligns a mark with no baseline of its own, so the dot
+          // needs the half-line offset stated here; it scales with the text so
+          // a 1.3x label keeps the dot on its line.
+          leading: Padding(
+            padding: EdgeInsets.only(
+              top: MediaQuery.textScalerOf(context).scale(6.5),
+            ),
+            child: Container(
+              key: ValueKey('budget-dot-$storageKey'),
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(color: colour, shape: BoxShape.circle),
+            ),
+          ),
+          label: isAll && MediaQuery.textScalerOf(context).scale(16) >= 20
+              ? 'Total'
+              : meta.name,
+          valueWidget: showNoLimit
+              ? Text(
+                  'No limit',
+                  key: ValueKey('budget-nolimit-$storageKey'),
+                  style: AppType.meta(scheme)
+                      .copyWith(color: tokens.textSecondary),
+                )
+              : Text(
+                  AppFormat.money(spent, symbol: currencySymbol),
+                  key: isAll
+                      ? const ValueKey('budget-total-line')
+                      : ValueKey('budget-spent-$storageKey'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppType.rowTitle(scheme).copyWith(
+                    fontFeatures: AppType.tabularFigures,
+                    fontSize: isAll ? 17 : null,
+                    color: status.isOverspent ? tokens.expense : null,
+                  ),
+                ),
+        ),
+        // A limit is the only thing a bar can be a percentage OF, so a row
+        // without one stays exactly as it was: one line, no empty track, no
+        // implied budget of zero. The meter is the same widget the trip row
+        // uses, so "left", "near" and "over" cannot mean two things on one
+        // screen.
+        if (hasLimit)
+          _BudgetMeter(
+            storageKey: storageKey,
+            status: status,
+            currencySymbol: currencySymbol,
+            compact: true,
+          ),
+      ],
     );
   }
 }
@@ -466,14 +1085,16 @@ class _TripsDisclosure extends StatelessWidget {
 /// true at once and the two rows showing them is what makes that visible.
 class _JourneyBudgets extends StatelessWidget {
   const _JourneyBudgets({
-    required this.index,
+    required this.tripIndex,
     required this.period,
+    required this.window,
     required this.journeyLabels,
     required this.currencySymbol,
   });
 
-  final BudgetSpendIndex index;
+  final BudgetSpendIndex Function(String id) tripIndex;
   final BudgetPeriod period;
+  final DateWindow window;
   final Map<String, String> journeyLabels;
   final String currencySymbol;
 
@@ -483,10 +1104,9 @@ class _JourneyBudgets extends StatelessWidget {
     final journeys = context.watch<JourneyProvider>();
 
     if (journeys.journeys.isEmpty) {
-      return const EmptyState(
-        icon: Icons.luggage_rounded,
-        title: 'No trips yet',
-        message: 'A trip gets its own limit here, over its whole cost.',
+      return Text(
+        'No trips yet. A trip gets its own limit here, over its whole cost.',
+        style: AppType.meta(Theme.of(context).colorScheme),
       );
     }
 
@@ -495,7 +1115,6 @@ class _JourneyBudgets extends StatelessWidget {
         for (final journey in journeys.journeys)
           _BudgetRow(
             storageKey: BudgetKey.forJourney(journey.id, period).raw,
-            icon: Icons.luggage_rounded,
             colour: Theme.of(context).colorScheme.primary,
             title: journey.title,
             limit: budgets.limitFor(
@@ -508,21 +1127,26 @@ class _JourneyBudgets extends StatelessWidget {
               label: journey.id,
               period: period,
             ),
-            spent: index.forJourney(journey.id),
+            spent: tripIndex(journey.id).forJourney(journey.id),
             period: period,
-            currencySymbol: currencySymbol,
+            window: window,
+            currencySymbol: budgets
+                .tripCurrency(
+                  journey.id,
+                  period,
+                  CurrencyX.fromSymbol(currencySymbol) ?? Currency.rs,
+                )
+                .symbol,
             onChanged: (amount) async {
               await budgets.setLimit(
                 scope: journey.id,
                 label: journey.id,
+                currency: CurrencyX.fromSymbol(currencySymbol),
                 amount: amount,
                 period: period,
               );
-              await budgets.notifyCrossed(
-                index: index,
-                currencySymbol: currencySymbol,
-                journeyLabels: journeyLabels,
-              );
+              // The reminder host reads the updated limit and current ledger
+              // together, including category and journey thresholds.
             },
           ),
       ],
@@ -534,38 +1158,31 @@ class _JourneyBudgets extends StatelessWidget {
 class _BudgetRow extends StatelessWidget {
   const _BudgetRow({
     required this.storageKey,
-    required this.icon,
     required this.colour,
     required this.title,
     required this.limit,
     required this.hasLimit,
     required this.spent,
     required this.period,
+    required this.window,
     required this.currencySymbol,
     required this.onChanged,
-    this.subtitle,
   });
 
-  /// An optional line under the title, for the two cases where a budget is not
-  /// simply "a category": the all-categories total, and a category the user
-  /// invented. Both are worth saying out loud, because neither is a stock one.
-  final String? subtitle;
-
   final String storageKey;
-  final IconData icon;
   final Color colour;
   final String title;
   final double? limit;
   final bool hasLimit;
   final double spent;
   final BudgetPeriod period;
+  final DateWindow window;
   final String currencySymbol;
   final ValueChanged<double?> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final scheme = Theme.of(context).colorScheme;
     final status = BudgetStatus(
       label: title,
       limit: limit,
@@ -573,113 +1190,110 @@ class _BudgetRow extends StatelessWidget {
       period: period,
     );
 
-    // Overspend reads as a warning, and the bar's own colour is the message —
-    // rather than a red number that has to be noticed. "Close to the limit" is
-    // amber and distinct from both, so a bar at 85% never looks like a bar at
-    // 120%.
-    final barColour = switch ((status.isOverspent, status.isNearLimit)) {
-      (true, _) => scheme.error,
-      (_, true) => AppColors.warning,
-      _ => scheme.primary,
-    };
+    final tokens = AppTokens.of(context);
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
-      child: AppSurface(
-        tier: AppSurfaceTier.flat,
-        padding: const EdgeInsets.all(AppSpacing.sm),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+      padding: const EdgeInsets.only(bottom: AppSpacing.xxs),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          LeaderRow(
+            horizontalPadding: 0,
+            leading: Padding(
+              padding: EdgeInsets.only(
+                top: MediaQuery.textScalerOf(context).scale(6.5),
+              ),
+              child: Container(
+                key: ValueKey('budget-dot-$storageKey'),
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                  color: colour,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ),
+            label: title,
+            valueWidget: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                // FLEXIBLE, not intrinsic: amount and percentage share one
+                // fixed right-hand column, and at 360dp the pair used to run
+                // 20px past the row once every category had a row. The amount
+                // is the figure that must stay whole as long as it can; it
+                // ellipsises only at true exhaustion.
+                Flexible(
+                  child: Text(
+                    AppFormat.money(spent, symbol: currencySymbol),
+                    key: ValueKey('budget-spent-$storageKey'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppType.rowTitle(scheme).copyWith(
+                      fontFeatures: AppType.tabularFigures,
+                      color: status.isOverspent ? tokens.expense : null,
+                    ),
+                  ),
+                ),
+                if (hasLimit) ...[
+                  const SizedBox(width: AppSpacing.xs),
+                  Text(
+                    '${percentOf(spent, limit!)}%',
+                    key: ValueKey('budget-percent-$storageKey'),
+                    style: AppType.rowTitle(scheme).copyWith(
+                      color: status.isOverspent
+                          ? scheme.error
+                          : tokens.textSecondary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          // The bar is only meaningful against a limit. With no limit there is
+          // nothing to be a percentage OF, so showing an empty track would
+          // imply a zero budget rather than an absent one. The limit case is
+          // the same meter a spend category draws, so the two sections cannot
+          // disagree about where "near" becomes "over".
+          if (hasLimit)
+            _BudgetMeter(
+              storageKey: storageKey,
+              status: status,
+              currencySymbol: currencySymbol,
+              trailing: AppButton.tertiary(
+                key: ValueKey('budget-tune-$storageKey'),
+                label: 'Edit limit',
+                onPressed: () => _editLimit(context),
+              ),
+            )
+          else
             Row(
               children: [
-                Icon(icon, size: 18, color: colour),
-                const SizedBox(width: AppSpacing.xs),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleSmall,
-                      ),
-                      if (subtitle != null)
-                        Text(
-                          subtitle!,
-                          key: const ValueKey('budget-row-subtitle'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      // Inside the Expanded, not a sibling of it. As a direct
-                      // child of the outer Column it sat flush to the card
-                      // padding while the title and subtitle above it were
-                      // indented past the icon, so one card had two left edges.
-                      const SizedBox(height: AppSpacing.xxs),
-                      Text(
-                        hasLimit
-                            ? '${AppFormat.money(spent, symbol: currencySymbol)} spent · '
-                                  '${status.describe((v) => AppFormat.money(v, symbol: currencySymbol))}'
-                            : '${AppFormat.money(spent, symbol: currencySymbol)} spent, no limit set',
-                        key: ValueKey('budget-caption-$storageKey'),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: status.isOverspent
-                              ? scheme.error
-                              : scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    'No limit set',
+                    key: ValueKey('budget-caption-$storageKey'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppType.meta(scheme),
                   ),
                 ),
-                Text(
-                  hasLimit ? '${percentOf(spent, limit!)}%' : 'No limit',
-                  key: ValueKey('budget-percent-$storageKey'),
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: hasLimit ? scheme.onSurfaceVariant : scheme.primary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.xxs),
-                IconButton(
+                // The absence of a limit is an ACTION, not a label: "No
+                // limit" told the reader what they did not have.
+                AppButton.tertiary(
                   key: ValueKey('budget-edit-$storageKey'),
-                  tooltip: hasLimit ? 'Change limit' : 'Set a limit',
-                  // No `visualDensity: compact` here: compact sizes this to
-                  // 40x40, under the 48 floor.
+                  label: 'Set limit',
                   onPressed: () => _editLimit(context),
-                  icon: const Icon(Icons.tune_rounded, size: 18),
                 ),
               ],
             ),
-            // The bar is only meaningful against a limit. With no limit there is
-            // nothing to be a percentage OF, so showing an empty track would
-            // imply a zero budget rather than an absent one.
-            if (hasLimit) ...[
-              const SizedBox(height: AppSpacing.xxs),
-              ClipRRect(
-                borderRadius: AppRadii.smallRadius,
-                child: LinearProgressIndicator(
-                  key: ValueKey('budget-bar-$storageKey'),
-                  value: status.progress,
-                  // On the scale. This was `AppSpacing.xxs + 2`, which is 6 and
-                  // is not a step the scale has.
-                  minHeight: AppSpacing.xxs,
-                  color: barColour,
-                  backgroundColor: scheme.surfaceContainerHighest,
-                ),
-              ),
-            ],
-          ],
-        ),
+        ],
       ),
     );
   }
 
   Future<void> _editLimit(BuildContext context) async {
-    HapticFeedback.selectionClick();
     final result = await showModalBottomSheet<double?>(
       context: context,
       isScrollControlled: true,
@@ -688,6 +1302,8 @@ class _BudgetRow extends StatelessWidget {
         current: limit,
         currencySymbol: currencySymbol,
         spent: spent,
+        period: period,
+        window: window,
       ),
     );
     if (result == null) return;
@@ -709,6 +1325,8 @@ class _LimitEditor extends StatefulWidget {
     required this.current,
     required this.currencySymbol,
     required this.spent,
+    required this.period,
+    required this.window,
   });
 
   final String title;
@@ -716,13 +1334,23 @@ class _LimitEditor extends StatefulWidget {
   final String currencySymbol;
   final double spent;
 
+  final BudgetPeriod period;
+  final DateWindow window;
+
   @override
   State<_LimitEditor> createState() => _LimitEditorState();
 }
 
 class _LimitEditorState extends State<_LimitEditor> {
   late final TextEditingController _controller = TextEditingController(
-    text: widget.current?.toStringAsFixed(0) ?? '',
+    text: switch (widget.current) {
+      0 => '',
+      final value? when value == value.roundToDouble() => value.toStringAsFixed(
+        0,
+      ),
+      final value? => value.toStringAsFixed(2),
+      null => '',
+    },
   );
 
   @override
@@ -734,29 +1362,49 @@ class _LimitEditorState extends State<_LimitEditor> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final recurring = switch (widget.period) {
+      BudgetPeriod.day => 'Daily',
+      BudgetPeriod.week => 'Weekly',
+      BudgetPeriod.month => 'Monthly',
+      BudgetPeriod.year => 'Yearly',
+    };
+    final start = CivilCalendar.display.format(widget.window.start);
+    final last = CivilCalendar.display.format(shiftDay(widget.window.end, -1));
+    final interval =
+        CivilCalendar.display == CivilCalendar.bs &&
+            widget.window == BudgetCalendar.current.window(widget.window.start)
+        ? BudgetCalendar.current.monthLabel(widget.window)
+        : start == last
+        ? start
+        : '$start – $last';
     return Padding(
       padding: EdgeInsets.only(
         bottom: MediaQuery.of(context).viewInsets.bottom,
       ),
       child: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(AppSpacing.lg),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Limit for ${widget.title}',
+                '$recurring limit for ${widget.title}',
                 style: theme.textTheme.titleMedium,
               ),
               const SizedBox(height: AppSpacing.xxs),
               Text(
-                'You have spent ${AppFormat.money(widget.spent, symbol: widget.currencySymbol)} '
-                'in this period. The period is the reset — there is no button to clear it early, '
-                'because a budget you can clear on a bad day stops being a limit.',
+                'Spent ${AppFormat.money(widget.spent, symbol: widget.currencySymbol)} · '
+                '$interval',
+                key: const ValueKey('limit-editor-spent'),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                'Applies every ${widget.period.name}.',
+                style: theme.textTheme.bodySmall,
               ),
               const SizedBox(height: AppSpacing.md),
               TextField(
@@ -782,7 +1430,7 @@ class _LimitEditorState extends State<_LimitEditor> {
                     Expanded(
                       child: TextButton(
                         key: const ValueKey('limit-editor-clear'),
-                        onPressed: () => Navigator.pop(context, -1),
+                        onPressed: () => Navigator.pop(context, -1.0),
                         child: const Text('Clear'),
                       ),
                     ),

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 1 dp hairline ring at a $r dp radius. The white is a tint base only: the
+     provider sets the real theme line colour with setColorFilter. The 2 dp
+     stroke loses its outer dp to the root's clip, leaving exactly 1 dp. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@android:color/transparent" />
+    <stroke android:width="2dp" android:color="#FFFFFFFF" />
+    <corners android:radius="24dp" />
+</shape>

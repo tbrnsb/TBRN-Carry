@@ -13,6 +13,8 @@ import 'package:daily_companion/screens/locations/locations_screen.dart';
 import 'package:daily_companion/screens/transactions/transactions_screen.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/widgets/app_button.dart';
+import 'package:daily_companion/widgets/app_empty_state.dart';
 import 'package:daily_companion/widgets/empty_state.dart';
 
 import 'test_viewports.dart';
@@ -29,7 +31,7 @@ Future<void> settleUi(WidgetTester tester) async {
 /// Never by label. A label change could make a label-based assertion pass while
 /// two buttons are still on screen, which is the exact bug this is guarding.
 /// `FilledButton` is what [EmptyState] renders its action as; `IconButton` is
-/// counted too because a screen could plausibly offer a compact add.
+/// counted too because an empty state may offer a compact add.
 int addAffordanceCount(WidgetTester tester) {
   return find.byType(FloatingActionButton).evaluate().length +
       find
@@ -43,6 +45,14 @@ int addAffordanceCount(WidgetTester tester) {
           .descendant(
             of: find.byType(EmptyState),
             matching: find.byType(IconButton),
+          )
+          .evaluate()
+          .length +
+      // AppEmptyState (v3) carries its action as an AppButton.
+      find
+          .descendant(
+            of: find.byType(AppEmptyState),
+            matching: find.byType(AppButton),
           )
           .evaluate()
           .length;
@@ -92,12 +102,8 @@ void main() {
   });
 
   group('one add affordance per screen, counted by type', () {
-    // RULE (a), decided once: the FAB is hidden while the list is empty and
-    // EmptyState carries the action; the FAB returns as soon as there is a row.
-    //
-    // Three screens had the same structural mistake -- a FAB rendered
-    // unconditionally OUTSIDE the empty check, plus an EmptyState with its own
-    // action. Two buttons, one action, two shapes, on an empty list.
+    // RULE (a): one 56dp circular + owns the add on Transactions, on an empty
+    // month as on a full one. The empty state does not repeat it.
     testWidgets('transactions: empty list', (tester) async {
       usePhoneLayout(tester, _tall);
       final provider = (await tester.runAsync(() async {
@@ -110,25 +116,20 @@ void main() {
       await settleUi(tester);
 
       expect(provider.transactions, isEmpty);
-      expect(
-        addAffordanceCount(tester),
-        1,
-        reason:
-            'an empty transaction list must offer exactly one way to add, '
-            'not a FAB and an empty-state button doing the same thing',
-      );
-      expect(find.byType(FloatingActionButton), findsNothing);
+      expect(find.byType(FloatingActionButton), findsOneWidget);
+      expect(find.byKey(const ValueKey('transactions-add')), findsOneWidget);
       expect(
         find.descendant(
           of: find.byType(EmptyState),
           matching: find.byType(FilledButton),
         ),
-        findsOneWidget,
+        findsNothing,
+        reason: 'the floating button is the one add affordance',
       );
     });
 
     testWidgets(
-      'transactions: with a row, the FAB is back and still only one',
+      'transactions: with a row, the floating button is still the one affordance',
       (tester) async {
         usePhoneLayout(tester, _tall);
         final provider = (await tester.runAsync(() async {
@@ -149,8 +150,8 @@ void main() {
           addAffordanceCount(tester),
           1,
           reason:
-              'the FAB returns as soon as there is something to add to, and '
-              'must not be joined by a second button',
+              'the floating Add is the single standing affordance and must '
+              'not be joined by a second button',
         );
       },
     );
@@ -170,12 +171,9 @@ void main() {
     });
   });
 
-  group('the FAB does not sit on top of what you are reading', () {
-    // THE DEVICE COMPLAINT. A FAB is painted OVER the list, so it covers
-    // whatever is under it -- on the phone it landed on the heatmap's colour
-    // scale and hid two of its five swatches. Bottom padding only guarantees
-    // the LAST row can be scrolled clear, and the heatmap is in the middle of a
-    // long screen, so the button itself has to move.
+  group('the add affordance does not sit on top of what you are reading', () {
+    // The one floating add stays put as the list scrolls; the body reserves
+    // bottom room so the last row can always clear it.
     testWidgets('transactions: at rest, scrolled down, and back again', (
       tester,
     ) async {
@@ -194,29 +192,22 @@ void main() {
       await tester.pumpWidget(_app(const TransactionsScreen(), provider));
       await settleUi(tester);
 
-      expect(
-        find.byType(FloatingActionButton),
-        findsOneWidget,
-        reason: 'the action must be there when the screen opens',
-      );
+      final add = find.byKey(const ValueKey('transactions-add'));
+      expect(add, findsOneWidget, reason: 'the screen has one add action');
 
       await tester.drag(find.byType(ListView), const Offset(0, -400));
       await settleUi(tester);
 
       expect(
-        find.byType(FloatingActionButton),
-        findsNothing,
-        reason: 'the FAB is covering the content underneath it',
+        add,
+        findsOneWidget,
+        reason: 'the floating button is still there after scrolling',
       );
 
       await tester.drag(find.byType(ListView), const Offset(0, 200));
       await settleUi(tester);
 
-      expect(
-        find.byType(FloatingActionButton),
-        findsOneWidget,
-        reason: 'scrolling back up must bring the action back',
-      );
+      expect(add, findsOneWidget);
     });
   });
 
@@ -254,8 +245,9 @@ void main() {
             'the banner went with the search mode: the list is not narrowed '
             'by a query, so it has nothing to announce',
       );
-      // The month still has its row, so the FAB is present and is the only add
+      // The month still has its row, so the one floating button remains the only add
       // affordance on the screen.
+      expect(find.byKey(const ValueKey('transactions-add')), findsOneWidget);
       expect(find.byType(FloatingActionButton), findsOneWidget);
       expect(find.textContaining('showing search results'), findsNothing);
     });

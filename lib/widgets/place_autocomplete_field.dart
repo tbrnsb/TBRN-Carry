@@ -1,164 +1,137 @@
-import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
+import 'package:daily_companion/models/location.dart';
 import 'package:daily_companion/providers/location_provider.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
-/// A text field that suggests the places you have already saved.
-///
-/// Typing filters the saved locations; tapping one fills the field. The
-/// "use my location" button fills the field with your current saved place.
-///
-/// The suggestions ride in an [Overlay] rather than in the layout below the
-/// field, so opening them never pushes the rest of the form down — on the
-/// journey sheet, a panel that reflowed the packing list under it would be
-/// worse than no suggestions at all.
+/// Suggests saved places without moving the fields below it.
 class PlaceAutocompleteField extends StatefulWidget {
   const PlaceAutocompleteField({
     super.key,
     required this.controller,
     required this.label,
-    required this.onUseCurrentLocation,
+    this.onUseCurrentLocation,
+    this.onSelected,
+    this.onChanged,
+    this.focusNode,
+    this.decoration,
+    this.style,
+    this.places,
   });
 
   final TextEditingController controller;
   final String label;
-  final VoidCallback onUseCurrentLocation;
+  final VoidCallback? onUseCurrentLocation;
+  final ValueChanged<Location>? onSelected;
+  final ValueChanged<String>? onChanged;
+  final FocusNode? focusNode;
+  final InputDecoration? decoration;
+  final TextStyle? style;
+  final Iterable<Location>? places;
 
   @override
   State<PlaceAutocompleteField> createState() => _PlaceAutocompleteFieldState();
 }
 
 class _PlaceAutocompleteFieldState extends State<PlaceAutocompleteField> {
-  final FocusNode _focusNode = FocusNode();
-  final LayerLink _layerLink = LayerLink();
-  final GlobalKey _fieldKey = GlobalKey();
-  OverlayEntry? _overlayEntry;
-  List<String> _suggestions = const [];
-
-  @override
-  void initState() {
-    super.initState();
-    _focusNode.addListener(_onFocusChange);
-  }
+  final FocusNode _localFocus = FocusNode();
 
   @override
   void dispose() {
-    _focusNode.removeListener(_onFocusChange);
-    _focusNode.dispose();
-    _removeOverlay();
+    _localFocus.dispose();
     super.dispose();
   }
 
-  void _onFocusChange() {
-    if (_focusNode.hasFocus) {
-      _showOverlay();
-    } else {
-      _removeOverlay();
-    }
-  }
-
-  void _showOverlay() {
-    // Never stack: a refocus without an intervening blur would otherwise
-    // insert a SECOND entry that nothing ever removes.
-    _removeOverlay();
-
-    _overlayEntry = OverlayEntry(
-      // The field's REAL geometry, read on every rebuild rather than once at
-      // focus. A fixed 200 was narrower than the field on every phone in the
-      // test matrix; capturing the size when the overlay opened fixed that
-      // but then froze it, so a rotation or keyboard resize left the panel
-      // hanging off the side of a field that had since changed shape.
-      builder: (context) {
-        final box = _fieldKey.currentContext?.findRenderObject() as RenderBox?;
-        final size = box?.size;
-        return Positioned(
-          width: size?.width,
-          child: CompositedTransformFollower(
-            link: _layerLink,
-            showWhenUnlinked: false,
-            // Just under the field's own bottom edge, plus the standard gap —
-            // measured from the same box as the width, so it tracks the real
-            // field height instead of a hardcoded 50.
-            offset: Offset(0, (size?.height ?? 56) + 4),
-            child: Material(
-              elevation: 4,
-              borderRadius: AppRadii.smallRadius,
-              clipBehavior: Clip.antiAlias,
-              child: _suggestions.isEmpty
-                  ? const SizedBox.shrink()
-                  : ListView.builder(
-                      padding: EdgeInsets.zero,
-                      shrinkWrap: true,
-                      itemCount: _suggestions.length,
-                      itemBuilder: (context, index) {
-                        final suggestion = _suggestions[index];
-                        return ListTile(
-                          dense: true,
-                          title: Text(suggestion),
-                          onTap: () {
-                            widget.controller.text = suggestion;
-                            // Close the panel and the keyboard: the field has
-                            // its answer.
-                            _focusNode.unfocus();
-                          },
-                        );
-                      },
+  @override
+  Widget build(BuildContext context) {
+    final focus = widget.focusNode ?? _localFocus;
+    return RawAutocomplete<Location>(
+      textEditingController: widget.controller,
+      focusNode: focus,
+      displayStringForOption: (place) => place.name,
+      optionsViewOpenDirection: OptionsViewOpenDirection.mostSpace,
+      onSelected: (place) {
+        widget.onSelected?.call(place);
+        focus.unfocus();
+      },
+      optionsBuilder: (value) {
+        final needle = _placeKey(value.text);
+        if (needle.isEmpty) return const [];
+        final places =
+            widget.places ?? context.read<LocationProvider?>()?.locations ?? [];
+        final matches = places.where(
+          (place) => _placeKey(place.name).contains(needle),
+        );
+        return [
+          ...matches.where((place) => _placeKey(place.name) == needle),
+          ...matches.where((place) => _placeKey(place.name) != needle),
+        ];
+      },
+      fieldViewBuilder: (context, controller, focusNode, submit) => TextField(
+        controller: controller,
+        focusNode: focusNode,
+        style: widget.style,
+        decoration:
+            widget.decoration ??
+            InputDecoration(
+              labelText: widget.label,
+              suffixIcon: widget.onUseCurrentLocation == null
+                  ? null
+                  : IconButton(
+                      tooltip: 'Use my current location',
+                      icon: const Icon(Icons.my_location_rounded),
+                      onPressed: widget.onUseCurrentLocation,
                     ),
+            ),
+        onChanged: widget.onChanged,
+        onSubmitted: (_) => submit(),
+      ),
+      optionsViewBuilder: (context, select, options) {
+        final places = options.toList(growable: false);
+        final highlighted = AutocompleteHighlightedOption.of(context);
+        return Material(
+          elevation: 4,
+          borderRadius: AppRadii.controlRadius,
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 192),
+            child: ListView.builder(
+              padding: EdgeInsets.zero,
+              shrinkWrap: true,
+              itemCount: places.length,
+              itemBuilder: (context, index) {
+                final place = places[index];
+                final hasDuplicate = places.any(
+                  (other) =>
+                      other.id != place.id &&
+                      _placeKey(other.name) == _placeKey(place.name),
+                );
+                return ListTile(
+                  selected: index == highlighted,
+                  title: Text(place.name),
+                  subtitle: hasDuplicate
+                      ? Text(
+                          '${place.latitude.toStringAsFixed(5)}, '
+                          '${place.longitude.toStringAsFixed(5)}',
+                        )
+                      : null,
+                  onTap: () => select(place),
+                );
+              },
             ),
           ),
         );
       },
     );
-    Overlay.of(context).insert(_overlayEntry!);
   }
+}
 
-  void _removeOverlay() {
-    _overlayEntry?.remove();
-    _overlayEntry = null;
-  }
+String _placeKey(String name) => name.trim().toLowerCase();
 
-  void _updateSuggestions(String query) {
-    final trimmed = query.trim();
-    setState(() {
-      if (trimmed.isEmpty) {
-        // An empty field suggests NOTHING. `contains('')` is true for every
-        // string, so the old filter put every saved place on screen the
-        // moment the field came into focus.
-        _suggestions = const [];
-      } else {
-        final needle = trimmed.toLowerCase();
-        _suggestions = context
-            .read<LocationProvider>()
-            .locations
-            .where((location) => location.name.toLowerCase().contains(needle))
-            .map((location) => location.name)
-            .toList();
-      }
-    });
-    // The panel is a SEPARATE element subtree from this field: setState
-    // rebuilds the field, not the entry, so the entry has to be told its
-    // builder should run again.
-    _overlayEntry?.markNeedsBuild();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return CompositedTransformTarget(
-      link: _layerLink,
-      child: TextField(
-        key: _fieldKey,
-        controller: widget.controller,
-        focusNode: _focusNode,
-        decoration: InputDecoration(
-          labelText: widget.label,
-          suffixIcon: IconButton(
-            tooltip: 'Use my current location',
-            icon: const Icon(Icons.my_location_rounded),
-            onPressed: widget.onUseCurrentLocation,
-          ),
-        ),
-        onChanged: _updateSuggestions,
-      ),
-    );
-  }
+/// Resolves typed text when it identifies a single saved place.
+Location? exactSavedPlaceMatch(Iterable<Location> places, String name) {
+  final key = _placeKey(name);
+  if (key.isEmpty) return null;
+  final matches = places.where((place) => _placeKey(place.name) == key);
+  return matches.length == 1 ? matches.first : null;
 }

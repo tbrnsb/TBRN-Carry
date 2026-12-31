@@ -1,7 +1,12 @@
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import '../schedules_screen.dart';
 
+import 'package:flutter/material.dart';
+
+import 'package:daily_companion/services/app_haptics.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/theme/app_tokens.dart';
+import 'package:daily_companion/tutorial/tutorial_controller.dart';
+import 'package:daily_companion/tutorial/tutorial_target.dart';
 
 import 'add_expense_sheet.dart';
 import 'income_detail_screen.dart';
@@ -21,85 +26,118 @@ class AddTransactionSheet {
 
   /// Shows the Expense / Income chooser, then opens the sheet for the choice.
   ///
+  /// Returns the id of a NEWLY saved expense, so the caller can print that row
+  /// into its list. Income and a cancelled sheet return null: income has its
+  /// own screen and the Transactions ledger does not show it as a new expense row.
+  ///
   /// [initialJourneyId] is applied to a new expense; income has no journey
   /// field, so it is ignored on that path.
-  static Future<void> show(BuildContext context, {String? initialJourneyId}) {
-    return showModalBottomSheet(
+  static Future<String?> show(
+    BuildContext context, {
+    String? initialJourneyId,
+  }) async {
+    final choice = await showModalBottomSheet<_TransactionChoice>(
       context: context,
       isScrollControlled: true,
       builder: (sheetContext) => _AddTransactionChooser(
-        onExpenseSelected: () {
-          Navigator.of(sheetContext).pop();
-          AddExpenseSheet.show(context, initialJourneyId: initialJourneyId);
-        },
-        onIncomeSelected: () {
-          Navigator.of(sheetContext).pop();
-          IncomeEditSheet.show(context: context);
-        },
+        onSelected: (choice) => Navigator.of(sheetContext).pop(choice),
       ),
     );
+    if (!context.mounted) return null;
+    switch (choice) {
+      case _TransactionChoice.expense:
+        // Only while the tour is ON the save step. The controller exists above
+        // every screen, so an unguarded read would prefill every real expense
+        // form with the practice coffee.
+        final tutorial = TutorialController.maybeOf(context);
+        return AddExpenseSheet.show(
+          context,
+          initialJourneyId: initialJourneyId,
+          practicePrefill: tutorial?.currentStep?.id == 'money.save'
+              ? tutorial?.expensePrefillForStep('money.save')
+              : null,
+        );
+      case _TransactionChoice.income:
+        await IncomeEditSheet.show(context: context);
+        return null;
+      case null:
+        return null;
+    }
+  }
+
+  /// Opens the expense form directly, skipping the "money out or in?" chooser.
+  ///
+  /// The home-screen Add action says "add expense"; asking the question again
+  /// would be a second decision after a tap that already made it.
+  static Future<String?> showExpense(BuildContext context) {
+    return AddExpenseSheet.show(context);
   }
 }
 
-class _AddTransactionChooser extends StatelessWidget {
-  const _AddTransactionChooser({
-    required this.onExpenseSelected,
-    required this.onIncomeSelected,
-  });
+enum _TransactionChoice { expense, income }
 
-  final VoidCallback onExpenseSelected;
-  final VoidCallback onIncomeSelected;
+class _AddTransactionChooser extends StatelessWidget {
+  const _AddTransactionChooser({required this.onSelected});
+
+  final ValueChanged<_TransactionChoice> onSelected;
 
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final tokens = AppTokens.of(context);
 
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(
-          AppSpacing.lg,
+          AppSpacing.md,
           0,
-          AppSpacing.lg,
+          AppSpacing.md,
           AppSpacing.lg,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              'Add transaction',
-              style: textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
+            Semantics(
+              header: true,
+              child: Text('Add transaction', style: textTheme.headlineSmall),
             ),
-            const SizedBox(height: AppSpacing.xs),
-            Text(
-              'Money out or money in?',
-              style: textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            _TypeOption(
-              icon: Icons.trending_down_rounded,
-              label: 'Expense',
-              description: 'Food, travel, gear and other spending',
-              onTap: onExpenseSelected,
-            ),
+            const PendingDebts(),
             const SizedBox(height: AppSpacing.sm),
-            _TypeOption(
-              icon: Icons.trending_up_rounded,
-              label: 'Income',
-              description: 'Salary, freelance, investment and other earnings',
-              onTap: onIncomeSelected,
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              'Amounts are stored as entered and shown with the currency '
-              'from Settings.',
-              style: textTheme.bodySmall?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: TutorialTarget(
+                    name: 'expense.out',
+                    child: _TypeOption(
+                      key: const ValueKey('add-transaction-out'),
+                      sign: '-',
+                      icon: Icons.remove_rounded,
+                      label: 'Money out',
+                      subtext: 'Expense',
+                      tone: tokens.expense,
+                      onTap: () {
+                        TutorialController.maybeOf(context)
+                            ?.signal('money.expenseChosen');
+                        onSelected(_TransactionChoice.expense);
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _TypeOption(
+                    key: const ValueKey('add-transaction-in'),
+                    sign: '+',
+                    icon: Icons.add_rounded,
+                    label: 'Money in',
+                    subtext: 'Income',
+                    tone: tokens.income,
+                    onTap: () => onSelected(_TransactionChoice.income),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -110,82 +148,70 @@ class _AddTransactionChooser extends StatelessWidget {
 
 class _TypeOption extends StatelessWidget {
   const _TypeOption({
+    super.key,
+    required this.sign,
     required this.icon,
     required this.label,
-    required this.description,
+    required this.subtext,
+    required this.tone,
     required this.onTap,
   });
 
+  final String sign;
   final IconData icon;
   final String label;
-  final String description;
+  final String subtext;
+  final Color tone;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
 
     return Semantics(
       button: true,
-      label: 'Add $label. $description',
+      label: '$label. $subtext',
+      excludeSemantics: true,
+      onTap: _activate,
       child: Material(
-        color: colorScheme.surface,
-        borderRadius: AppRadii.smallRadius,
+        color: Color.alphaBlend(tone.withValues(alpha: .09), scheme.surface),
+        borderRadius: AppRadii.controlRadius,
         child: InkWell(
-          borderRadius: AppRadii.smallRadius,
-          onTap: () {
-            HapticFeedback.selectionClick();
-            onTap();
-          },
-          child: Ink(
-            decoration: BoxDecoration(
-              borderRadius: AppRadii.smallRadius,
-              border: Border.all(color: colorScheme.outlineVariant),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(AppSpacing.sm),
-                    decoration: BoxDecoration(
-                      color: colorScheme.surfaceContainerHighest,
-                      borderRadius: AppRadii.smallRadius,
-                    ),
-                    child: Icon(icon, size: 22, color: colorScheme.onSurface),
-                  ),
-                  const SizedBox(width: AppSpacing.md),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          label,
-                          style: textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          description,
-                          style: textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
+          borderRadius: AppRadii.controlRadius,
+          onTap: _activate,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 6),
+            child: Column(
+              children: [
+                CircleAvatar(
+                  key: ValueKey('add-transaction-sign-$sign'),
+                  backgroundColor: tone.withValues(alpha: .14),
+                  foregroundColor: tone,
+                  radius: 22,
+                  child: Icon(icon),
+                ),
+                const SizedBox(height: 9),
+                Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium,
+                ),
+                Text(
+                  subtext,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
             ),
           ),
         ),
       ),
     );
+  }
+
+  void _activate() {
+    AppHaptics.select();
+    onTap();
   }
 }

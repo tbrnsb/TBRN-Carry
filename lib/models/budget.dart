@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import '../utils/civil_calendar.dart';
+
 import 'expense_category_meta.dart';
 
 /// Which window a budget is measured over.
@@ -7,10 +9,17 @@ import 'expense_category_meta.dart';
 /// Deliberately three and no per-product scope: a limit per individual purchase
 /// is not a budget, it is a validation rule, and one for every product would mean
 /// a limit per line item with nothing left to roll up.
-enum BudgetPeriod { month, week, year }
+///
+/// [day] exists so ONE period control can govern savings AND spend: a savings
+/// target per day is a real thing, and a control that offers Day only to
+/// savings would be two controls in one row. A day is a poor shape for a
+/// spending cap, and nothing forces the user to set one — the value is there
+/// because the screen has to answer the period it was asked.
+enum BudgetPeriod { day, month, week, year }
 
 extension BudgetPeriodX on BudgetPeriod {
   String get label => switch (this) {
+    BudgetPeriod.day => 'Today',
     BudgetPeriod.month => 'This month',
     BudgetPeriod.week => 'This week',
     BudgetPeriod.year => 'This year',
@@ -18,6 +27,7 @@ extension BudgetPeriodX on BudgetPeriod {
 
   /// Short form for a chip row.
   String get shortLabel => switch (this) {
+    BudgetPeriod.day => 'Day',
     BudgetPeriod.month => 'Month',
     BudgetPeriod.week => 'Week',
     BudgetPeriod.year => 'Year',
@@ -32,11 +42,15 @@ extension BudgetPeriodX on BudgetPeriod {
   /// all — a silent empty result rather than an error.
   ({DateTime start, DateTime end}) window(DateTime anchorMonth) {
     switch (this) {
-      case BudgetPeriod.month:
-        return (
-          start: DateTime(anchorMonth.year, anchorMonth.month),
-          end: DateTime(anchorMonth.year, anchorMonth.month + 1),
+      case BudgetPeriod.day:
+        final morning = DateTime(
+          anchorMonth.year,
+          anchorMonth.month,
+          anchorMonth.day,
         );
+        return (start: morning, end: morning.add(const Duration(days: 1)));
+      case BudgetPeriod.month:
+        return BudgetCalendar.current.window(anchorMonth);
       case BudgetPeriod.week:
         // Monday-start, matching the weekly chart, so "this week" means the same
         // seven days in both places.

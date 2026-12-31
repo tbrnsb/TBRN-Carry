@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:daily_companion/content/manual.dart';
+import 'package:daily_companion/content/trip_shared_notes.dart';
 import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/checklist_provider.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
@@ -13,6 +15,7 @@ import 'package:daily_companion/providers/location_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/screens/journeys/journey_detail_screen.dart';
+import 'package:daily_companion/screens/journeys/trip_shared_section.dart';
 import 'package:daily_companion/screens/journeys/trip_summary_screen.dart';
 import 'package:daily_companion/screens/transactions/add_expense_sheet.dart';
 import 'package:daily_companion/screens/transactions/transactions_screen.dart';
@@ -20,6 +23,9 @@ import 'package:daily_companion/screens/journeys/trip_import_sheet.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/services/trip_snapshot.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/utils/format.dart';
+import 'package:daily_companion/widgets/app_button.dart';
+import 'package:daily_companion/widgets/leader_row.dart';
 
 import 'test_viewports.dart';
 import 'visual_smoke_test.dart' show initTestStorage;
@@ -166,6 +172,42 @@ Future<void> _settle(WidgetTester tester) async {
   }
 }
 
+/// Chooses "Share this trip" in Details.
+///
+/// A trip with no roster opens with the Shared section HIDDEN; the door is the
+/// Details row. Every test that starts from a plain trip comes through here.
+Future<void> _openSharedSection(WidgetTester tester) async {
+  final toggle = find.byKey(const ValueKey('journey-details-toggle'));
+  await tester.ensureVisible(toggle);
+  await tester.pump();
+  await tester.tap(toggle);
+  await _settle(tester);
+
+  final share = find.byKey(const ValueKey('journey-share-trip'));
+  await tester.ensureVisible(share);
+  await tester.pump();
+  await tester.tap(share);
+  await _settle(tester);
+}
+
+/// Opens Details and taps its Shared row.
+///
+/// A13 puts the whole section under that row, so a trip that already has
+/// people is still collapsed until the row is tapped.
+Future<void> _openSharedRow(WidgetTester tester) async {
+  final toggle = find.byKey(const ValueKey('journey-details-toggle'));
+  await tester.ensureVisible(toggle);
+  await tester.pump();
+  await tester.tap(toggle);
+  await _settle(tester);
+
+  final row = find.byKey(const ValueKey('journey-detail-shared'));
+  await tester.ensureVisible(row);
+  await tester.pump();
+  await tester.tap(row);
+  await _settle(tester);
+}
+
 void main() {
   setUpAll(() async {
     await initTestStorage();
@@ -192,10 +234,18 @@ void main() {
       );
       await _settle(tester);
 
+      // The Details row states the answer; the section itself is still
+      // collapsed, so no roster and no who-am-I question exist yet.
+      expect(find.byType(TripSharedSection), findsNothing);
+      expect(find.text('Which one are you?'), findsNothing);
+
+      await _openSharedRow(tester);
+
       expect(find.text('Shared'), findsOneWidget);
       expect(find.text('3 people'), findsOneWidget);
       // Who-am-I, and the answer is already given.
       expect(find.text('Which one are you?'), findsOneWidget);
+      expect(find.byType(TripSharedSection), findsOneWidget);
       // The trip code is NOT on screen. It was a code to read aloud so two
       // people could confirm they were looking at the same trip, and nothing ever
       // sent anything -- so confirming was all it did, while looking like a
@@ -206,8 +256,87 @@ void main() {
       // Per-person totals, with "paid" and "share" spelled out.
       expect(find.textContaining('paid Rs. 5,500'), findsOneWidget);
       expect(find.textContaining('share Rs. 4,633.34'), findsOneWidget);
-      expect(find.byKey(const ValueKey('open-trip-summary')), findsOneWidget);
+
+      // A FLAT section: the roster, the who-am-I chips and the actions sit on
+      // the page's own ground, not inside a card.
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey('open-trip-summary')),
+          matching: find.byType(AppSurface),
+        ),
+        findsNothing,
+        reason: 'no card around the shared section',
+      );
+      // The summary is an outlined action, not a filled slab; adding a person
+      // is one quiet line, not a filled circle.
+      expect(
+        tester
+            .widget<AppButton>(find.byKey(const ValueKey('open-trip-summary')))
+            .level,
+        AppButtonLevel.secondary,
+      );
+      expect(
+        tester
+            .widget<AppButton>(find.byKey(const ValueKey('add-person')))
+            .level,
+        AppButtonLevel.tertiary,
+      );
+      expect(
+        find.byKey(const ValueKey('add-participant-submit')),
+        findsNothing,
+        reason: 'no filled add button',
+      );
     });
+
+    testWidgets(
+      'Shared opens in place under its Details row and nowhere else',
+      (tester) async {
+        usePhoneLayout(tester, _tallPhone);
+
+        await tester.runAsync(() async {
+          await StorageService().clear();
+          await _seedWorkingTrip(localParticipantId: 'you');
+        });
+        final p = await _providers(tester);
+
+        await tester.pumpWidget(
+          _app(p, JourneyDetailScreen(journey: _sharedTrip())),
+        );
+        await _settle(tester);
+
+        // Collapsed: the row is the only fact on the page.
+        expect(find.byType(TripSharedSection), findsNothing);
+        expect(find.text('Which one are you?'), findsNothing);
+
+        await _openSharedRow(tester);
+
+        // One section, directly under the row it was opened from.
+        expect(find.byType(TripSharedSection), findsOneWidget);
+        expect(find.text('Which one are you?'), findsOneWidget);
+        expect(
+          find.text('Shared'),
+          findsOneWidget,
+          reason: 'the in-place section must not print a second header',
+        );
+        final row = tester.getRect(
+          find.byKey(const ValueKey('journey-detail-shared')),
+        );
+        final section = tester.getRect(find.byType(TripSharedSection));
+        expect(section.top, greaterThanOrEqualTo(row.bottom - 1));
+        expect(
+          section.top - row.bottom,
+          lessThan(32),
+          reason: 'the section belongs under the row, not below the section',
+        );
+
+        // The row is the toggle back out.
+        await tester.tap(find.byKey(const ValueKey('journey-detail-shared')));
+        await _settle(tester);
+        expect(find.byType(TripSharedSection), findsNothing);
+        expect(find.text('Which one are you?'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
 
     testWidgets('a solo trip still offers a way to add the first person', (
       tester,
@@ -241,18 +370,79 @@ void main() {
       await tester.pumpWidget(_app(p, JourneyDetailScreen(journey: solo)));
       await _settle(tester);
 
+      // Hidden until asked for: this is the redesign's rule, and Details is
+      // where the door lives.
+      expect(find.text('Shared'), findsNothing);
+      await _openSharedSection(tester);
+
+      // Once: the section lives under the Details row, which is the only
+      // "Shared" heading now.
       expect(find.text('Shared'), findsOneWidget);
       expect(find.text('Solo so far'), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('add-participant-field')),
+        find.byKey(const ValueKey('add-person')),
         findsOneWidget,
         reason: 'a solo trip must be able to become shared',
       );
+      // One quiet line, not an inline form: the section is a roster.
+      expect(find.byKey(const ValueKey('add-person-name')), findsNothing);
+      // A paragraph above the control re-explained a one-line section.
+      expect(find.textContaining('Going with someone?'), findsNothing);
 
       // There is nobody to be "you" out of yet, so that question is not asked.
       expect(find.text('Which one are you?'), findsNothing);
       // And a trip with one person is not a settlement.
       expect(find.byKey(const ValueKey('open-trip-summary')), findsNothing);
+
+      // The dialog is the way in: a name, Cancel, Add.
+      await tester.tap(find.byKey(const ValueKey('add-person')));
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('add-person-name')), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('add-person-submit')),
+            )
+            .onPressed,
+        isNull,
+        reason: 'Add is dead until the field has a name',
+      );
+
+      await tester.enterText(
+        find.byKey(const ValueKey('add-person-name')),
+        'Raj',
+      );
+      // The Add button reads the field, so its enabled state lands on the
+      // frame AFTER the text.
+      await tester.pump();
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('add-person-submit')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('add-person-submit')));
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      });
+      // The dialog's exit animation is what releases the awaited result, and
+      // the write starts only then — so pump the frame first, then give the
+      // Hive write real time to land.
+      await _settle(tester);
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+      });
+      await _settle(tester);
+
+      expect(find.byKey(const ValueKey('add-person-name')), findsNothing);
+      expect(
+        p.journeys.getJourneyById('solo')!.participants.map((e) => e.name),
+        contains('Raj'),
+      );
+      expect(find.text('Raj'), findsWidgets);
     });
 
     testWidgets('a trip the user declared solo still offers a way back', (
@@ -280,24 +470,37 @@ void main() {
       await tester.pumpWidget(_app(p, JourneyDetailScreen(journey: trip)));
       await _settle(tester);
 
-      // The section is drawn rather than hidden. Declaring a trip solo is a
-      // statement about how it is going, not a locked door: the user may
-      // still end up travelling with someone, and the only control that can
-      // say so was behind the guard that hid the whole section.
+      // The Shared row states the declared state; the way back out is in the
+      // section under it. Declaring a trip solo is a statement about how it
+      // is going, not a locked door: the user may still end up travelling
+      // with someone, and the only control that can say so was behind the
+      // guard that hid the whole section.
+      expect(find.byType(TripSharedSection), findsNothing);
+      await _openSharedRow(tester);
       expect(find.text('Shared'), findsOneWidget);
       expect(
         find.text('Solo'),
         findsOneWidget,
-        reason: 'the section must say what the trip is, not vanish',
+        reason: 'the row must say what the trip is, not vanish',
       );
       expect(
         find.byKey(const ValueKey('make-trip-shared')),
         findsOneWidget,
         reason: 'the only way out of solo was to restart the app',
       );
+      // The header already says Solo; the control is the whole explanation.
+      expect(find.textContaining('You marked this trip'), findsNothing);
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey('make-trip-shared')),
+          matching: find.byType(AppSurface),
+        ),
+        findsNothing,
+        reason: 'one flat control, not a card around a sentence',
+      );
       // Declared solo is a statement, not a half-finished shared trip, so
       // nothing else in the section is offered.
-      expect(find.byKey(const ValueKey('add-participant-field')), findsNothing);
+      expect(find.byKey(const ValueKey('add-person')), findsNothing);
       expect(find.text('Which one are you?'), findsNothing);
       expect(find.byKey(const ValueKey('open-trip-summary')), findsNothing);
 
@@ -315,13 +518,10 @@ void main() {
       // And the trip now reads as a shared one nobody has joined yet, which
       // is the same thing a non-solo trip with no roster shows.
       expect(find.text('Solo so far'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('add-participant-field')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('add-person')), findsOneWidget);
     });
 
-    testWidgets('the add field fits at 360dp on a solo trip', (tester) async {
+    testWidgets('the add control fits at 360dp on a solo trip', (tester) async {
       usePhoneLayout(tester, _tallPhone);
 
       await tester.runAsync(() async {
@@ -343,10 +543,8 @@ void main() {
       await tester.pumpWidget(_app(p, JourneyDetailScreen(journey: solo)));
       await _settle(tester);
 
-      expect(
-        find.byKey(const ValueKey('add-participant-submit')),
-        findsOneWidget,
-      );
+      await _openSharedSection(tester);
+      expect(find.byKey(const ValueKey('add-person')), findsOneWidget);
     });
 
     testWidgets('the current answer is marked on the right chip', (
@@ -364,6 +562,7 @@ void main() {
         _app(p, JourneyDetailScreen(journey: _sharedTrip())),
       );
       await _settle(tester);
+      await _openSharedRow(tester);
 
       expect(
         tester
@@ -431,9 +630,15 @@ void main() {
       await tester.tap(find.text('Delete trip'));
       await _settle(tester);
 
-      // It asks, and says what is at stake.
-      expect(find.text('Delete trip?'), findsOneWidget);
+      // It asks, names the full route, and says what is at stake.
+      expect(find.text('Delete "Kathmandu to Pokhara"?'), findsOneWidget);
+      expect(
+        find.text("Its spending and packing lists stay. This can't be undone."),
+        findsOneWidget,
+      );
+      expect(find.textContaining('—'), findsNothing);
       expect(find.text('Cancel'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Delete'), findsOneWidget);
       // Nothing has happened yet.
       expect(journeys.getJourneyById('to-delete'), isNotNull);
 
@@ -447,6 +652,20 @@ void main() {
       expect(find.byType(JourneyDetailScreen), findsOneWidget);
     });
 
+    // Await the actual dialog action, including the journal flush and
+    // provider refreshes, before inspecting records or disposing providers.
+    Future<void> confirmDeletion(WidgetTester tester) async {
+      final button = find.widgetWithText(FilledButton, 'Delete');
+      expect(button.hitTestable(), findsOneWidget);
+      final action =
+          tester.widget<FilledButton>(button).onPressed!
+              as Future<void> Function();
+      await tester.runAsync(
+        () => action().timeout(const Duration(seconds: 15)),
+      );
+      await _settle(tester);
+    }
+
     testWidgets('confirming removes it and leaves the screen', (tester) async {
       usePhoneLayout(tester, _tallPhone);
       final (journeys, _) = await pumpTrip(tester);
@@ -457,11 +676,7 @@ void main() {
       await _settle(tester);
 
       // The write is real file IO, so it is driven from a real async zone.
-      await tester.runAsync(() async {
-        await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
-        await Future<void>.delayed(const Duration(milliseconds: 400));
-      });
-      await _settle(tester);
+      await confirmDeletion(tester);
 
       expect(
         journeys.getJourneyById('to-delete'),
@@ -483,11 +698,7 @@ void main() {
       await _settle(tester);
       await tester.tap(find.text('Delete trip'));
       await _settle(tester);
-      await tester.runAsync(() async {
-        await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
-        await Future<void>.delayed(const Duration(milliseconds: 400));
-      });
-      await _settle(tester);
+      await confirmDeletion(tester);
 
       expect(
         journeys.activeJourney,
@@ -544,23 +755,20 @@ void main() {
       await _settle(tester);
       await tester.tap(find.text('Delete trip'));
       await _settle(tester);
-      await tester.runAsync(() async {
-        await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
-        await Future<void>.delayed(const Duration(milliseconds: 400));
-      });
-      await _settle(tester);
+      await confirmDeletion(tester);
 
       expect(p.journeys.getJourneyById('to-delete'), isNull);
-      expect(
-        p.checklists.getChecklistsForJourney('to-delete'),
-        isNotEmpty,
-        reason: 'the packing list is the user\'s record, not the trip\'s',
+      final pack = p.checklists.checklists.singleWhere(
+        (item) => item.id == 'pack',
       );
-      expect(
-        p.transactions.transactions.where((t) => t.journeyId == 'to-delete'),
-        isNotEmpty,
-        reason: 'the spending really happened; only the trip is being removed',
+      expect(pack.name, 'Pack for Pokhara');
+      expect(pack.journeyId, isNull);
+      final taxi = p.transactions.transactions.singleWhere(
+        (item) => item.id == 'taxi',
       );
+      expect(taxi.amount, 400);
+      expect(taxi.journeyId, isNull);
+      expect(StorageService().getTransaction('taxi')!.journeyId, isNull);
     });
   });
 
@@ -712,6 +920,59 @@ void main() {
       await _settle(tester);
     }
 
+    testWidgets('people rows span the 16dp page edges at 412', (tester) async {
+      usePhoneLayout(tester, _tallPortrait);
+
+      await tester.runAsync(() async {
+        await StorageService().clear();
+        await _seedWorkingTrip(localParticipantId: 'you');
+      });
+      final p = await _providers(tester);
+      await open(tester, p);
+
+      final row = tester.getRect(
+        find.ancestor(of: find.text('Sita'), matching: find.byType(LeaderRow)),
+      );
+      expect(row.left, closeTo(AppSpacing.md, 0.01));
+      expect(row.right, closeTo(412 - AppSpacing.md, 0.01));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a one-person trip says so in one muted line', (tester) async {
+      usePhoneLayout(tester, _tallPhone);
+
+      await tester.runAsync(() async {
+        await StorageService().clear();
+        await StorageService().addJourney(
+          Journey(
+            id: 'alone',
+            origin: 'Kathmandu',
+            destination: 'Pokhara',
+            startTime: DateTime.now().subtract(const Duration(days: 1)),
+          ),
+        );
+      });
+      final p = await _providers(tester);
+
+      await tester.pumpWidget(
+        _app(p, const TripSummaryScreen(journeyId: 'alone')),
+      );
+      await _settle(tester);
+
+      expect(find.text('No one else on this trip.'), findsOneWidget);
+      final notice = tester.getRect(find.text('No one else on this trip.'));
+      expect(notice.left, AppSpacing.md);
+      // No centered explanation, and no instructions that belong on the
+      // journey page. The app bar stays.
+      expect(
+        find.textContaining('nothing to settle'),
+        findsNothing,
+        reason: 'a fact about the trip does not need a paragraph',
+      );
+      expect(find.text('Trip summary'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('the headline says the total, the people and the count', (
       tester,
     ) async {
@@ -724,8 +985,9 @@ void main() {
       final p = await _providers(tester);
       await open(tester, p);
 
-      expect(find.text('Rs. 13,900'), findsOneWidget);
-      expect(find.text('spent · 3 people'), findsOneWidget);
+      expect(find.text('Rs. 13,900.00'), findsOneWidget);
+      expect(find.text('across 3 people'), findsOneWidget);
+      expect(find.textContaining('spent across'), findsNothing);
     });
 
     testWidgets('still shows 100% even though the ledger hides the others', (
@@ -767,7 +1029,7 @@ void main() {
 
       await open(tester, p);
       expect(
-        find.text('Rs. ${_groupThousands(wholeTrip)}'),
+        find.text('Rs. ${_groupThousands(wholeTrip)}.00'),
         findsOneWidget,
         reason: 'the trip summary must show the whole trip, not my slice of it',
       );
@@ -787,10 +1049,13 @@ void main() {
       expect(find.text('Sita pays Raj'), findsOneWidget);
       expect(find.text('Rs. 866.66'), findsOneWidget);
       expect(find.text('Rs. 766.67'), findsOneWidget);
-      expect(find.text('2 payments'), findsOneWidget);
+      // The count that used to trail the "Payments" header is gone with the
+      // header itself; the rows are the count.
+      expect(find.text('2 payments'), findsNothing);
+      expect(find.text('Suggested payments'), findsOneWidget);
     });
 
-    testWidgets('the settlement is explained in prose, not just listed', (
+    testWidgets('people are plain rows with a net balance, no paid column', (
       tester,
     ) async {
       usePhoneLayout(tester, _tallPhone);
@@ -802,34 +1067,42 @@ void main() {
       final p = await _providers(tester);
       await open(tester, p);
 
-      // A sentence a person could read out to the table.
-      expect(
-        find.textContaining('You are owed Rs. 866.66 in total'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining('2 payments settle everything'),
-        findsOneWidget,
-      );
-    });
+      // Every name is a row, and the local participant is marked.
+      expect(find.text('You (you)'), findsOneWidget);
+      expect(find.text('Raj'), findsOneWidget);
+      expect(find.text('Sita'), findsOneWidget);
 
-    testWidgets('before who-am-I is answered it says so, not a wrong number', (
-      tester,
-    ) async {
-      usePhoneLayout(tester, _tallPhone);
-
-      await tester.runAsync(() async {
-        await StorageService().clear();
-        await _seedWorkingTrip();
-      });
-      final p = await _providers(tester);
-      await open(tester, p);
-
+      // The rows sit on the page, not inside a surface.
       expect(
-        find.textContaining('Tell the app which one you are'),
-        findsOneWidget,
+        find.ancestor(
+          of: find.text('You (you)'),
+          matching: find.byType(AppSurface),
+        ),
+        findsNothing,
+        reason: 'people are facts, not object cards',
       );
-      expect(find.textContaining('You are owed'), findsNothing);
+
+      // The balance is the only number, through the app's amount widget.
+      final settlement = (await tester.runAsync(
+        () => p.journeys.tripSettlement('trip-1'),
+      ))!;
+      for (final balance in settlement.balances) {
+        if (balance.netInPaise == 0) continue;
+        final expected =
+            '${balance.netInPaise > 0 ? '+' : '-'}'
+            '${AppFormat.money(balance.net.abs())}';
+        expect(
+          find.text(expected),
+          findsOneWidget,
+          reason: '${balance.name} should show $expected, not a paid total',
+        );
+      }
+
+      // The old "paid" column is gone: these are real figures from the seeded
+      // trip, and neither belongs on a who-owes-whom screen.
+      expect(find.text('Rs. 5,500.00'), findsNothing);
+      expect(find.text('Rs. 5,400.00'), findsNothing);
+      expect(find.text('Rs. 3,000.00'), findsNothing);
     });
 
     testWidgets('a trip where everyone is even says so and lists nothing', (
@@ -858,13 +1131,201 @@ void main() {
       final p = await _providers(tester);
       await open(tester, p);
 
-      expect(
-        find.text('Everyone is even. Nothing left to pay.'),
-        findsOneWidget,
-      );
+      expect(find.text('Everyone is even.'), findsOneWidget);
       expect(find.byType(Checkbox), findsNothing);
       expect(find.textContaining('settle everything'), findsNothing);
-      expect(find.text('Nothing to settle'), findsOneWidget);
+      // The screen says the one thing that is true and nothing else: no
+      // header, no count, no second sentence, no "nothing is owed".
+      expect(find.text('Nothing to settle'), findsNothing);
+      expect(find.text('Nothing is owed'), findsNothing);
+      expect(find.text('Everyone is even. Nothing left to pay.'), findsNothing);
+      expect(find.textContaining('Nothing is owed'), findsNothing);
+      expect(find.text('Suggested payments'), findsNothing);
+      // Every person is even, so every row says so instead of an amount.
+      expect(find.text('even'), findsNWidgets(3));
+    });
+
+    testWidgets('the info action opens the shared-trip notes and closes', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, _tallPhone);
+
+      await tester.runAsync(() async {
+        await StorageService().clear();
+        await _seedWorkingTrip(localParticipantId: 'you');
+      });
+      final p = await _providers(tester);
+      await open(tester, p);
+
+      // The limitations are off the body, not deleted.
+      for (final note in tripSharedNotes) {
+        expect(find.text(note), findsNothing);
+      }
+
+      await tester.tap(find.byKey(const ValueKey('trip-shared-notes')));
+      await _settle(tester);
+
+      expect(find.text('Shared trips'), findsOneWidget);
+      for (final note in tripSharedNotes) {
+        expect(find.text(note), findsOneWidget);
+      }
+      expect(find.byKey(const ValueKey('close-shared-notes')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('close-shared-notes')));
+      await _settle(tester);
+
+      expect(find.text('Shared trips'), findsNothing);
+      for (final note in tripSharedNotes) {
+        expect(find.text(note), findsNothing);
+      }
+    });
+
+    testWidgets('import is a left-aligned tertiary row under the people', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, _tallPhone);
+
+      await tester.runAsync(() async {
+        await StorageService().clear();
+        await _seedWorkingTrip(localParticipantId: 'you');
+      });
+      final p = await _providers(tester);
+      await open(tester, p);
+
+      final importRow = find.byKey(const ValueKey('import-trip-file'));
+      expect(importRow, findsOneWidget);
+      final button = tester.widget<AppButton>(importRow);
+      expect(button.level, AppButtonLevel.tertiary);
+
+      // The page edge, not a full-width bottom button: it lives in the
+      // scrolling body, under the people list, and starts at 16.
+      final rect = tester.getRect(importRow);
+      expect(rect.left, closeTo(AppSpacing.md, 0.01));
+      expect(
+        find.ancestor(of: importRow, matching: find.byType(ListView)),
+        findsOneWidget,
+      );
+
+      // And it follows the people it would change.
+      expect(rect.top, greaterThan(tester.getRect(find.text('Sita')).top));
+    });
+
+    testWidgets('an even trip puts Everyone is even. above Import', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, _tallPhone);
+
+      await tester.runAsync(() async {
+        await StorageService().clear();
+        await StorageService().addJourney(
+          _sharedTrip(localParticipantId: 'you'),
+        );
+        for (final (id, payer) in [('a', 'you'), ('b', 'raj'), ('c', 'sita')]) {
+          await StorageService().addTransaction(
+            Expense(
+              id: id,
+              amount: 100,
+              category: ExpenseCategory.food,
+              description: 'x',
+              journeyId: 'trip-1',
+              paidByParticipantId: payer,
+            ),
+          );
+        }
+      });
+      final p = await _providers(tester);
+      await open(tester, p);
+
+      final peopleBottom = tester.getRect(find.text('Sita')).bottom;
+      final even = find.text('Everyone is even.');
+      final import = find.byKey(const ValueKey('import-trip-file'));
+
+      expect(even, findsOneWidget);
+      expect(
+        tester.getRect(even).top,
+        greaterThan(peopleBottom),
+        reason: 'the even line answers the People list directly',
+      );
+      expect(
+        tester.getRect(import).top,
+        greaterThan(tester.getRect(even).bottom),
+        reason: 'Import comes after the line it does not change',
+      );
+    });
+
+    testWidgets('a settling trip puts Settle up above Import', (tester) async {
+      usePhoneLayout(tester, _tallPhone);
+
+      await tester.runAsync(() async {
+        await StorageService().clear();
+        await _seedWorkingTrip(localParticipantId: 'you');
+      });
+      final p = await _providers(tester);
+      await open(tester, p);
+
+      final settleHeader = find.text('Suggested payments');
+      final import = find.byKey(const ValueKey('import-trip-file'));
+
+      expect(settleHeader, findsOneWidget);
+      expect(
+        tester.getRect(settleHeader).top,
+        greaterThan(tester.getRect(find.text('Sita')).bottom),
+      );
+      expect(
+        tester.getRect(import).top,
+        greaterThan(tester.getRect(settleHeader).bottom),
+        reason: 'the transfers come before the side door',
+      );
+    });
+
+    testWidgets('share and settle are equal secondary buttons, 52dp', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, _tallPhone);
+
+      await tester.runAsync(() async {
+        await StorageService().clear();
+        await _seedWorkingTrip(localParticipantId: 'you');
+      });
+      final p = await _providers(tester);
+      await open(tester, p);
+
+      final share = find.byKey(const ValueKey('share-trip-file'));
+      final settle = find.byKey(const ValueKey('mark-trip-settled'));
+      final shareButton = tester.widget<AppButton>(share);
+      final settleButton = tester.widget<AppButton>(settle);
+
+      expect(shareButton.level, AppButtonLevel.secondary);
+      expect(settleButton.level, AppButtonLevel.secondary);
+      expect(shareButton.height, 52);
+      expect(settleButton.height, 52);
+
+      final shareRect = tester.getRect(share);
+      final settleRect = tester.getRect(settle);
+      expect(shareRect.size.width, closeTo(settleRect.size.width, 0.01));
+      expect(shareRect.size.height, 52);
+      expect(settleRect.size.height, 52);
+      expect(shareRect.left, closeTo(AppSpacing.md, 0.01));
+      expect(settleRect.right, closeTo(360 - AppSpacing.md, 0.01));
+      expect(shareRect.top, settleRect.top);
+
+      // No filled primary: this screen's actions are a choice, not a hierarchy.
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is AppButton && widget.level == AppButtonLevel.primary,
+        ),
+        findsNothing,
+      );
+    });
+
+    test('the manual prints the same shared-trip notes', () {
+      final shared = appManual.firstWhere(
+        (section) => section.title == 'Shared trips',
+      );
+      for (final note in tripSharedNotes) {
+        expect(shared.paragraphs, contains(note));
+      }
     });
   });
 
@@ -874,7 +1335,7 @@ void main() {
     // completes and holds the box lock — so no save can be driven from a tap.
     // What this group proves is that the summary SHOWS the state correctly once
     // the ticks exist.
-    testWidgets('ticked payments render as ticked', (tester) async {
+    testWidgets('ticked payments move into the settled list', (tester) async {
       usePhoneLayout(tester, _tallPhone);
 
       await tester.runAsync(() async {
@@ -891,17 +1352,30 @@ void main() {
       );
       await _settle(tester);
 
-      final ticked = tester.widget<Checkbox>(
+      // The paid row is folded away; the outstanding one stays on the page and
+      // is still tickable.
+      expect(find.text('Settled (1)'), findsOneWidget);
+      expect(
         find.byKey(const ValueKey('transfer-tick-sita>you:86666')),
+        findsNothing,
+        reason: 'a paid row belongs in the collapsed settled list',
       );
       final unticked = tester.widget<Checkbox>(
         find.byKey(const ValueKey('transfer-tick-sita>raj:76667')),
       );
-      expect(ticked.value, isTrue);
       expect(unticked.value, isFalse);
+
+      await tester.tap(find.text('Settled (1)'));
+      await _settle(tester);
+
+      final ticked = tester.widget<Checkbox>(
+        find.byKey(const ValueKey('transfer-tick-sita>you:86666')),
+      );
+      expect(ticked.value, isTrue);
+      expect(find.text('Sita pays You'), findsOneWidget);
     });
 
-    testWidgets('an already-settled trip still shows every row', (
+    testWidgets('an already-settled trip folds its rows into Settled (2)', (
       tester,
     ) async {
       usePhoneLayout(tester, _tallPhone);
@@ -920,12 +1394,217 @@ void main() {
       );
       await _settle(tester);
 
-      // The rows stay visible and ticked — hiding them would make "Reopen"
-      // meaningless — and the button offers to undo rather than to settle.
+      // Every transfer is paid, so the summary answers the question it was
+      // asked and the paid rows leave the page — Reopen is what brings them
+      // back.
+      expect(find.text('Everyone is even.'), findsOneWidget);
+      expect(find.text('Suggested payments'), findsNothing);
+      expect(find.text('Settled (2)'), findsOneWidget);
+      expect(find.byType(Checkbox), findsNothing);
+      expect(find.text('Sita pays You'), findsNothing);
+      expect(find.text('Sita pays Raj'), findsNothing);
+      expect(find.text('Reopen'), findsOneWidget);
+      // The balances are the ones AFTER the paid transfers, not the original
+      // +/- figures.
+      expect(find.text('even'), findsNWidgets(3));
+
+      await tester.tap(find.text('Settled (2)'));
+      await _settle(tester);
+
       expect(find.byType(Checkbox), findsNWidgets(2));
       expect(find.text('Sita pays You'), findsOneWidget);
       expect(find.text('Sita pays Raj'), findsOneWidget);
-      expect(find.text('Reopen'), findsOneWidget);
+      expect(
+        tester
+            .widget<Checkbox>(
+              find.byKey(const ValueKey('transfer-tick-sita>you:86666')),
+            )
+            .value,
+        isTrue,
+      );
+    });
+
+    testWidgets('Reopen restores the original balances and Settle up', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, _tallPhone);
+
+      await tester.runAsync(() async {
+        await StorageService().clear();
+        await _seedWorkingTrip(
+          localParticipantId: 'sita',
+          settled: const ['sita>you:86666', 'sita>raj:76667'],
+        );
+      });
+      final p = await _providers(tester);
+
+      await tester.pumpWidget(
+        _app(p, const TripSummaryScreen(journeyId: 'trip-1')),
+      );
+      await _settle(tester);
+      expect(find.text('Everyone is even.'), findsOneWidget);
+
+      await tester.tap(find.text('Reopen'));
+      await _settle(tester);
+      expect(find.text('Reopen the trip?'), findsOneWidget);
+
+      // The button's own write runs through the same provider call the
+      // provider-layer tests cover; driving it directly here keeps the Hive
+      // write in the real async zone instead of a widget callback.
+      await tester.tap(find.text('Keep as is'));
+      await _settle(tester);
+      await tester.runAsync(() => p.journeys.clearSettledTransfers('trip-1'));
+      await _settle(tester);
+
+      final settlement = (await tester.runAsync(
+        () => p.journeys.tripSettlement('trip-1'),
+      ))!;
+      expect(settlement.balances.fold<int>(0, (s, b) => s + b.netInPaise), 0);
+
+      expect(find.text('Everyone is even.'), findsNothing);
+      expect(find.text('Settled (2)'), findsNothing);
+      expect(find.text('Suggested payments'), findsOneWidget);
+      expect(find.text('Sita pays You'), findsOneWidget);
+      expect(find.text('Sita pays Raj'), findsOneWidget);
+      for (final balance in settlement.balances) {
+        if (balance.netInPaise == 0) continue;
+        final expected =
+            '${balance.netInPaise > 0 ? '+' : '-'}'
+            '${AppFormat.money(balance.net.abs())}';
+        expect(find.text(expected), findsOneWidget);
+      }
+      expect(find.text('Reopen'), findsNothing);
+    });
+
+    testWidgets(
+      'a two-person trip settled by one payment reopens to +150/-150',
+      (tester) async {
+        usePhoneLayout(tester, _tallPhone);
+
+        await tester.runAsync(() async {
+          await StorageService().clear();
+          await StorageService().addJourney(
+            Journey(
+              id: 'trip-2p',
+              origin: 'Home',
+              destination: 'College',
+              startTime: DateTime(2026, 11, 30, 6),
+              participants: [
+                TripParticipant(
+                  id: 'you',
+                  name: 'You',
+                  createdAt: DateTime(2026, 11, 1),
+                ),
+                TripParticipant(
+                  id: 'sita',
+                  name: 'Sita',
+                  createdAt: DateTime(2026, 11, 1),
+                ),
+              ],
+              localParticipantId: 'you',
+              settledTransfers: const ['sita>you:15000'],
+            ),
+          );
+          await StorageService().addTransaction(
+            Expense(
+              id: 'fare',
+              amount: 300,
+              category: ExpenseCategory.travel,
+              description: 'Fare',
+              journeyId: 'trip-2p',
+              paidByParticipantId: 'you',
+            ),
+          );
+        });
+        final p = await _providers(tester);
+
+        await tester.pumpWidget(
+          _app(p, const TripSummaryScreen(journeyId: 'trip-2p')),
+        );
+        await _settle(tester);
+
+        expect(find.text('Everyone is even.'), findsOneWidget);
+        expect(find.text('even'), findsNWidgets(2));
+        expect(find.text('Settled (1)'), findsOneWidget);
+        expect(find.text('Suggested payments'), findsNothing);
+        // The original ±150 is not on the page while paid.
+        expect(find.text('+Rs. 150.00'), findsNothing);
+        expect(find.text('-Rs. 150.00'), findsNothing);
+
+        await tester.tap(find.text('Reopen'));
+        await _settle(tester);
+        await tester.tap(find.text('Keep as is'));
+        await _settle(tester);
+        // The Reopen button's write is the provider call exercised at the
+        // provider layer; drive it directly so the Hive write stays in the real
+        // async zone rather than a widget callback.
+        await tester.runAsync(
+          () => p.journeys.clearSettledTransfers('trip-2p'),
+        );
+        await _settle(tester);
+
+        expect(find.text('+Rs. 150.00'), findsOneWidget);
+        expect(find.text('-Rs. 150.00'), findsOneWidget);
+        expect(find.text('Suggested payments'), findsOneWidget);
+        expect(find.text('Settled (1)'), findsNothing);
+      },
+    );
+
+    testWidgets('a tick for a transfer that no longer exists changes nothing', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, _tallPhone);
+
+      await tester.runAsync(() async {
+        await StorageService().clear();
+        await StorageService().addJourney(
+          Journey(
+            id: 'trip-ghost',
+            origin: 'Home',
+            destination: 'College',
+            startTime: DateTime(2026, 11, 30, 6),
+            participants: [
+              TripParticipant(
+                id: 'you',
+                name: 'You',
+                createdAt: DateTime(2026, 11, 1),
+              ),
+              TripParticipant(
+                id: 'sita',
+                name: 'Sita',
+                createdAt: DateTime(2026, 11, 1),
+              ),
+            ],
+            localParticipantId: 'you',
+            settledTransfers: const ['ghost>you:999999'],
+          ),
+        );
+        await StorageService().addTransaction(
+          Expense(
+            id: 'fare',
+            amount: 300,
+            category: ExpenseCategory.travel,
+            description: 'Fare',
+            journeyId: 'trip-ghost',
+            paidByParticipantId: 'you',
+          ),
+        );
+      });
+      final p = await _providers(tester);
+
+      await tester.pumpWidget(
+        _app(p, const TripSummaryScreen(journeyId: 'trip-ghost')),
+      );
+      await _settle(tester);
+
+      // The stale key is ignored: nobody is zeroed and the real transfer is
+      // still outstanding.
+      expect(find.text('Everyone is even.'), findsNothing);
+      expect(find.text('Suggested payments'), findsOneWidget);
+      expect(find.text('Settled (1)'), findsNothing);
+      expect(find.text('+Rs. 150.00'), findsOneWidget);
+      expect(find.text('-Rs. 150.00'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 
@@ -1145,7 +1824,10 @@ void main() {
       await tester.pumpWidget(_app(p, const TransactionsScreen()));
       await _settle(tester);
 
-      expect(find.byKey(const ValueKey('outstanding-trip-1')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('outstanding-trip-1-NPR')),
+        findsOneWidget,
+      );
       expect(find.textContaining('you owe Rs.'), findsOneWidget);
       expect(find.textContaining('2 payments left'), findsOneWidget);
     });
@@ -1180,13 +1862,19 @@ void main() {
 
       await tester.pumpWidget(_app(p, const TransactionsScreen()));
       await _settle(tester);
-      expect(find.byKey(const ValueKey('outstanding-trip-1')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('outstanding-trip-1-NPR')),
+        findsOneWidget,
+      );
 
       await tester.runAsync(() => p.journeys.markWholeTripSettled('trip-1'));
       await tester.pumpWidget(_app(p, const TransactionsScreen()));
       await _settle(tester);
 
-      expect(find.byKey(const ValueKey('outstanding-trip-1')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('outstanding-trip-1-NPR')),
+        findsNothing,
+      );
     });
 
     testWidgets('a personal trip never produces one', (tester) async {
@@ -1361,12 +2049,11 @@ void main() {
 
       // The trip cost is Rs 14,900, which is what the journey page's Spent tile
       // shows. Two screens about one trip quoting two totals would be a bug.
-      expect(find.text('Rs. 14,900'), findsOneWidget);
-      // And the difference is explained rather than quietly dropped.
-      expect(
-        find.textContaining('Including Rs. 1,000 nobody has been recorded'),
-        findsOneWidget,
-      );
+      expect(find.text('Rs. 14,900.00'), findsOneWidget);
+      // One muted fact, not a paragraph about splitting.
+      expect(find.text('No payer recorded for Rs. 1,000.00'), findsOneWidget);
+      expect(find.textContaining('Including Rs.'), findsNothing);
+      expect(find.textContaining('not split below'), findsNothing);
       // The settlement itself is still only over the money that was attributed.
       expect(find.text('Sita pays You'), findsOneWidget);
     });
@@ -1385,7 +2072,7 @@ void main() {
       );
       await _settle(tester);
 
-      expect(find.text('Rs. 13,900'), findsOneWidget);
+      expect(find.text('Rs. 13,900.00'), findsOneWidget);
       expect(find.textContaining('Including Rs.'), findsNothing);
     });
   });
@@ -1459,9 +2146,9 @@ void main() {
       expect(find.text('Pokhara'), findsOneWidget);
       expect(find.text('Raj'), findsWidgets);
       expect(find.text('3'), findsOneWidget);
-      expect(find.text('2'), findsOneWidget);
-      expect(find.text('Rs. 7,000'), findsOneWidget);
-      expect(find.textContaining('Nothing has been added yet'), findsOneWidget);
+      expect(find.text('2 to add'), findsOneWidget);
+      expect(find.text('Rs. 7,000.00'), findsOneWidget);
+      expect(find.text('Which one are you?'), findsOneWidget);
 
       // And nothing has been written.
       expect(
@@ -1565,6 +2252,7 @@ void main() {
         _app(p, JourneyDetailScreen(journey: _sharedTrip())),
       );
       await _settle(tester);
+      await _openSharedRow(tester);
 
       expect(find.byKey(const ValueKey('open-trip-summary')), findsOneWidget);
     });
@@ -1622,7 +2310,10 @@ void main() {
       await tester.pumpWidget(_app(p, const TransactionsScreen()));
       await _settle(tester);
 
-      expect(find.byKey(const ValueKey('outstanding-trip-1')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('outstanding-trip-1-NPR')),
+        findsOneWidget,
+      );
     });
 
     testWidgets('the add-expense payer row fits', (tester) async {

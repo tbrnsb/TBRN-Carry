@@ -1,9 +1,11 @@
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
 import 'package:daily_companion/providers/location_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
@@ -12,12 +14,14 @@ import 'package:daily_companion/screens/transactions/transactions_screen.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
 import 'package:daily_companion/utils/date_window.dart';
+import 'package:daily_companion/widgets/transaction_row.dart';
 
 import 'test_viewports.dart';
 import 'visual_smoke_test.dart' show initTestStorage;
 
 Future<void> settleUi(WidgetTester tester) async {
-  for (var i = 0; i < 10; i++) {
+  // The header becomes tappable when the receipt finishes feeding (1120 ms).
+  for (var i = 0; i < 14; i++) {
     await tester.pump(const Duration(milliseconds: 100));
   }
 }
@@ -191,6 +195,116 @@ void main() {
       expect(find.textContaining('2046'), findsNothing);
     });
 
+    testWidgets('the count is labelled for the month it describes', (
+      tester,
+    ) async {
+      // The report's case: November says "n this month", October (a month
+      // behind) must say "n in October" — and the number must be October's.
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      final now = DateTime.now();
+      final thisMonth = DateTime(now.year, now.month);
+      final lastMonth = DateTime(now.year, now.month - 1);
+      final lastLabel = DateFormat.MMMM().format(lastMonth);
+
+      await withClock(Clock.fixed(now), () async {
+        final provider = (await tester.runAsync(() async {
+          final p = TransactionProvider();
+          await p.loadTransactionsForMonth(thisMonth.year, thisMonth.month);
+          for (var day = 1; day <= 3; day++) {
+            await p.addTransaction(
+              Expense(
+                amount: 100,
+                category: ExpenseCategory.food,
+                description: 'This month $day',
+                date: DateTime(thisMonth.year, thisMonth.month, day),
+              ),
+            );
+          }
+          for (var day = 1; day <= 2; day++) {
+            await p.addTransaction(
+              Expense(
+                amount: 100,
+                category: ExpenseCategory.food,
+                description: 'Last month $day',
+                date: DateTime(lastMonth.year, lastMonth.month, day),
+              ),
+            );
+          }
+          await p.loadTransactionsForMonth(thisMonth.year, thisMonth.month);
+          return p;
+        }))!;
+        final settings = (await tester.runAsync(() async {
+          final s = SettingsProvider();
+          await s.load();
+          return s;
+        }))!;
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<TransactionProvider>.value(
+                value: provider,
+              ),
+              ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+              ChangeNotifierProvider(create: (_) => JourneyProvider()),
+              ChangeNotifierProvider(create: (_) => LocationProvider()),
+            ],
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: AppTheme.light(),
+              home: const Scaffold(body: TransactionsScreen()),
+            ),
+          ),
+        );
+        await settleUi(tester);
+
+        // The taller chart area pushes the Recent header below the lazy list's
+        // build window, so the count is not in the tree until the reader
+        // scrolls to the list it describes.
+        final thisMonthCount = find.text('3 this month');
+        await tester.scrollUntilVisible(
+          thisMonthCount,
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await settleUi(tester);
+        expect(thisMonthCount, findsOneWidget);
+
+        // Back up to the month control before changing it.
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey('month-previous')),
+          -300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await settleUi(tester);
+        await tester.tap(find.byKey(const ValueKey('month-previous')));
+        await settleUi(tester);
+
+        // The label follows the month on screen, and the number follows the
+        // rows in it: two October rows, not the three from November. Scroll to
+        // the header before asserting, for the same lazy-build reason.
+        final lastMonthCount = find.text('2 in $lastLabel');
+        await tester.scrollUntilVisible(
+          lastMonthCount,
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await settleUi(tester);
+        expect(lastMonthCount, findsOneWidget);
+        expect(find.text('2 this month'), findsNothing);
+
+        // The chart area pushed the ledger down; scroll to the rows the label
+        // counts, the way a reader would.
+        await tester.scrollUntilVisible(
+          find.text('Last month 2'),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await settleUi(tester);
+        expect(find.byType(TransactionRow), findsNWidgets(2));
+      });
+    });
+
     testWidgets('previous stops two years back and says so', (tester) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
       await pumpTransactions(tester);
@@ -261,7 +375,7 @@ void main() {
 
       // The month header is the affordance, and paging back has not taken it
       // away.
-      await tester.tap(find.byIcon(Icons.calendar_today_rounded).first);
+      await tester.tap(find.byKey(const ValueKey('month-label')));
       await settleUi(tester);
       expect(find.text('Jump to a day'), findsOne);
 
@@ -301,7 +415,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('day-picker-apply')));
       await settleUi(tester);
 
-      await tester.tap(find.byIcon(Icons.calendar_today_rounded).first);
+      await tester.tap(find.byKey(const ValueKey('month-label')));
       await settleUi(tester);
       expect(find.byKey(const ValueKey('day-picker-whole-month')), findsOne);
     });

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'package:daily_companion/models/index.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
 
 /// Sharing this month's transactions as a CSV file.
@@ -40,9 +41,12 @@ class CsvExport {
   static Future<CsvExportResult> shareCurrentMonth(
     TransactionProvider provider, {
     DateTime? month,
+    List<Location> locations = const [],
   }) async {
     final target = month ?? provider.currentMonth ?? DateTime.now();
-    final csv = provider.exportCurrentMonthCsv();
+    // The saved places come from the caller because the provider does not own
+    // them. They are only used to write the place's NAME beside the id.
+    final csv = provider.exportCurrentMonthCsv(locations: locations);
 
     // Header only means no transactions were recorded this month.
     final dataRows = csv
@@ -57,7 +61,7 @@ class CsvExport {
     await SharePlus.instance.share(
       ShareParams(
         files: [XFile(file.path)],
-        subject: 'Daily Companion — ${DateFormat.yMMMM().format(target)}',
+        subject: 'TBRN Carry — ${DateFormat.yMMMM().format(target)}',
       ),
     );
     return CsvExportResult(shared: true, fileName: fileNameFor(target));

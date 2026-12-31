@@ -15,6 +15,74 @@ import 'package:daily_companion/services/trip_snapshot.dart';
 class TripSnapshotExport {
   TripSnapshotExport._();
 
+  /// Prepares the fields recipients need to merge and settle the trip.
+  static TripSnapshot forSharing(
+    TripSnapshot snapshot, {
+    required Currency fallback,
+    bool includeRoute = false,
+    bool includeDetails = false,
+  }) {
+    final source = snapshot.journey;
+    final journey = source.copyWith(
+      clearCommute: true,
+      origin: includeRoute ? source.origin : 'Start',
+      destination: includeRoute ? source.destination : 'Shared trip',
+      clearLocalParticipant: true,
+      clearCoverPhoto: true,
+      notes: includeDetails ? source.notes : '',
+      items: const [],
+      logNotes: const [],
+      stops: [
+        for (final stop in source.stops)
+          if (includeRoute || stop.role != JourneyStopRole.waypoint)
+            JourneyStop(
+              id: stop.id,
+              journeyId: stop.journeyId,
+              role: stop.role,
+              name: stop.name,
+              order: stop.order,
+              arrivedAt: includeRoute ? stop.arrivedAt : null,
+            ),
+      ],
+    );
+    final legacyCurrency =
+        snapshot.expenses.any(
+          (expense) => expense.currencyOr(fallback) == fallback,
+        )
+        ? fallback
+        : snapshot.expenses.firstOrNull?.currencyOr(fallback) ?? fallback;
+    return TripSnapshot(
+      journey: journey.copyWith(
+        settledTransfers: [
+          for (final key in source.settledTransfers)
+            if (key.contains('|')) key else '${legacyCurrency.code}|$key',
+        ],
+      ),
+      expenses: [
+        for (final expense in snapshot.expenses)
+          Expense(
+            id: expense.id,
+            amount: 0,
+            amountInMinorUnits: expense.amountInMinorUnits,
+            currency: expense.currencyOr(fallback),
+            category: includeDetails ? expense.category : ExpenseCategory.other,
+            description: includeDetails ? expense.description : '',
+            customCategoryName: includeDetails
+                ? expense.customCategoryName
+                : null,
+            journeyId: expense.journeyId,
+            journeyStopId: includeRoute ? expense.journeyStopId : null,
+            paidByParticipantId: expense.paidByParticipantId,
+            date: expense.date,
+            createdAt: expense.createdAt,
+            deletedAt: expense.deletedAt,
+            archivedAt: expense.archivedAt,
+          ),
+      ],
+      exportedBy: snapshot.exportedBy,
+    );
+  }
+
   /// A filesystem-safe name for [journey], e.g. `tbrn-trip-pokhara-4k2j8q.json`.
   ///
   /// The code is in the name because two phones produce two files for the same
@@ -48,17 +116,17 @@ class TripSnapshotExport {
     TripSnapshot snapshot,
   ) async {
     final file = await writeSnapshot(snapshot, snapshot.journey);
-    await SharePlus.instance.share(
+    final result = await SharePlus.instance.share(
       ShareParams(
         files: [XFile(file.path)],
-        subject: 'TBRN Companion trip — ${snapshot.journey.title}',
+        subject: 'TBRN Carry trip — ${snapshot.journey.title}',
         text:
-            'Trip costs from ${snapshot.exportedBy}. Import it in TBRN Companion and tell '
+            'Trip costs from ${snapshot.exportedBy}. Import it in TBRN Carry and tell '
             'it which one you are.',
       ),
     );
     return TripSnapshotShareResult(
-      shared: true,
+      shared: result.status != ShareResultStatus.dismissed,
       fileName: fileNameFor(snapshot.journey),
     );
   }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The no-snapshot placeholder's ground. A rounded ink surface in the
+     Solitude palette; the provider replaces it with the themed card as soon as
+     a snapshot exists, so this only ever shows while the app is unset up. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#FF161C21" />
+    <corners android:radius="22dp" />
+</shape>

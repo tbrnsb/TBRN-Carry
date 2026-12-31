@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:daily_companion/theme/app_theme.dart';
 import 'package:daily_companion/widgets/chart_pager.dart';
 import 'package:daily_companion/widgets/spend_trend_cards.dart';
-import 'package:daily_companion/widgets/spending_heatmap.dart';
+import 'package:daily_companion/widgets/heatmap_card.dart';
 
 import 'test_viewports.dart';
 
@@ -54,11 +54,12 @@ void main() {
                   home: Scaffold(
                     body: SingleChildScrollView(
                       child: ChartPager(
+                        heights: const [600, 600, 600, 600],
                         labels: const ['Heatmap', 'Daily', 'Balance', 'Weekly'],
                         pages: [
-                          SpendingHeatmap(
-                            days: _busyMonth(),
-                            currencySymbol: 'Rs. ',
+                          SizedBox(
+                            width: double.infinity,
+                            child: HeatmapCard(days: _busyMonth()),
                           ),
                           DailyTotalsChart(
                             days: _busyMonth(),

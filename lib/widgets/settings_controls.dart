@@ -1,6 +1,37 @@
+import 'theme_landscape.dart';
+
 import 'package:flutter/material.dart';
 
+import 'package:daily_companion/services/app_haptics.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/theme/app_tokens.dart';
+import 'package:daily_companion/theme/design_roles.dart';
+import 'package:daily_companion/widgets/app_switch.dart';
+import 'package:daily_companion/widgets/press_scale.dart';
+
+/// Tells the shared settings rows to render as a document rather than a card.
+///
+/// The Quiet settings screen has no leading glyphs and no horizontal inset:
+/// labels line up with the section heading. The same widgets are used inside
+/// cards elsewhere (a place's notify row), so this is a scope rather than a
+/// global restyle.
+class SettingsQuietScope extends InheritedWidget {
+  const SettingsQuietScope({
+    super.key,
+    required this.quiet,
+    required super.child,
+  });
+
+  final bool quiet;
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<SettingsQuietScope>()?.quiet ??
+      false;
+
+  @override
+  bool updateShouldNotify(SettingsQuietScope oldWidget) =>
+      quiet != oldWidget.quiet;
+}
 
 /// A settings row that opens a sheet of choices — a dropdown, in the sense
 /// people mean when they ask for one.
@@ -30,6 +61,11 @@ class SettingsOptionRow<T> extends StatelessWidget {
     this.icon,
     this.titleOf,
     this.subtitleOf,
+    this.swatchOf,
+    this.badgeOf,
+    this.onPreview,
+    this.selectedOption,
+    this.shrinkValue = false,
   });
 
   /// What this setting is called, in the section's own terms.
@@ -55,140 +91,207 @@ class SettingsOptionRow<T> extends StatelessWidget {
   /// The second line for one option, when it needs one.
   final String? Function(T)? subtitleOf;
 
+  /// A live colour strip for one option. The Theme row uses this so a user
+  /// picks from what a palette actually looks like instead of from a name.
+  final Widget Function(T)? swatchOf;
+
+  /// A short tag beside an option's name — "Default" on the fresh-install
+  /// family. It annotates the name rather than replacing it, so the family is
+  /// still called what it is called.
+  final String? Function(T)? badgeOf;
+
+  /// An optional preview action for one option.
+  ///
+  /// The Theme sheet uses this: each option row carries a 48dp `Preview`
+  /// button that opens the full-screen preview OVER the sheet. Selecting the
+  /// option still pops the sheet; previewing does not.
+  final T? selectedOption;
+  final void Function(T)? onPreview;
+
+  /// Lets the value shrink to fit instead of ellipsising.
+  ///
+  /// False by default, so every other row trims as before. The Number format
+  /// row is the exception: its value IS the demonstration — `1,234,567.89` —
+  /// and an ellipsis at the decimals hides exactly what the row exists to
+  /// show. A single number has no word break, so wrapping it cannot work;
+  /// scaling it down a few percent does, and it stays on one flat line.
+  final bool shrinkValue;
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = AppTokens.of(context);
+    final roles = DesignRoles.of(context);
+    final quiet = SettingsQuietScope.of(context);
+    final labelStyle = quiet
+        ? TextStyle(
+            fontFamily: 'Bricolage',
+            fontSize: 16,
+            fontWeight: FontWeight.w500,
+            fontVariations: const [FontVariation('wght', 500)],
+            color: roles.text,
+          )
+        : AppType.body(scheme);
+    final supportingStyle = quiet
+        ? TextStyle(
+            fontFamily: 'Bricolage',
+            fontSize: 13,
+            fontWeight: FontWeight.w500,
+            fontVariations: const [FontVariation('wght', 500)],
+            color: roles.sub,
+          )
+        : AppType.meta(scheme);
+    final valueStyle = quiet
+        ? TextStyle(
+            fontFamily: 'Bricolage',
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+            fontVariations: const [FontVariation('wght', 500)],
+            color: roles.sub,
+          )
+        : AppType.body(
+            scheme,
+          ).copyWith(color: tokens.textSecondary, fontWeight: FontWeight.w600);
+
+    final labelWidget = Text(
+      label,
+      maxLines: quiet ? null : 2,
+      overflow: quiet ? null : TextOverflow.ellipsis,
+      style: labelStyle,
+    );
+    final supportingWidget = supporting == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Text(
+              supporting!,
+              maxLines: quiet ? null : 2,
+              overflow: quiet ? null : TextOverflow.ellipsis,
+              style: supportingStyle,
+            ),
+          );
+
+    final labelColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [labelWidget, ?supportingWidget],
+    );
 
     return Semantics(
       button: true,
       label: '$label, currently $value',
-      child: InkWell(
-        onTap: () => _open(context),
-        borderRadius: BorderRadius.circular(AppRadii.medium),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.md,
-            vertical: AppSpacing.sm,
-          ),
-          child: Row(
-            // CENTRED, with the glyph and the label column pinned back to the
-            // top by their own Aligns below.
-            //
-            // What this fixes: the value sat level with the row's TITLE on a row
-            // that is two lines tall, so it read as part of the title -- dead
-            // space under it, and nothing beside the caption. Centred, it sits on
-            // the row's own axis instead, which is what makes a column of six
-            // values look like a column.
-            //
-            // It was `start` for everything, which is what kept the icon against
-            // the FIRST line of the label. A Row cannot centre one child and
-            // top-align another, so the Row centres and those two are pinned back.
-            //
-            // Centring the value ALONE, inside a `start` Row, does nothing: such a
-            // Row hands its children a LOOSE height, so a `Center` around the
-            // value has no extra space to centre within and the value does not
-            // move. That was built, measured on a device, and shifted by zero
-            // pixels -- which is why this is at the Row and not on the Text.
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              if (icon != null) ...[
-                // Against the FIRST line of the label, as before. The Row now
-                // centres, so the glyph is pinned back up here, and the nudge
-                // keeps it on the label's optical centre rather than its box top.
-                Align(
-                  alignment: Alignment.topLeft,
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Icon(icon, size: 20, color: scheme.onSurfaceVariant),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-              ],
-              Expanded(
-                flex: 2,
-                // The Row's `center` hands this a TIGHT height -- the real row
-                // height -- so the value measures against what the row actually
-                // is rather than against a two-line guess. `mainAxisSize.min`
-                // keeps the Column to its own two lines, which is the whole point:
-                // the label sits at the TOP of the row while the value sits in
-                // the MIDDLE of it.
-                child: Align(
-                  alignment: Alignment.topLeft,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // THE LABEL NEVER WRAPS, and it is the wider of the two
-                      // columns.
-                      //
-                      // Both the label and the value are in a flex, and a value
-                      // like "15 built in, 0 yours" is long enough that a 50/50
-                      // split left "Categories" a column so narrow it broke over
-                      // two lines -- which is the row being taller than its
-                      // neighbours, again. The label is what the row IS, so it
-                      // gets the larger share and never wraps; the value is the
-                      // detail, so it is the one that ellipsises.
-                      Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyLarge,
-                      ),
-                      if (supporting != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 1),
-                          child: Text(
-                            supporting!,
-                            // TWO LINES AT MOST, and ellipsised beyond that. These
-                            // lines are there to say what a setting is FOR, and a
-                            // three-line explanation under a one-word label makes
-                            // the row taller than the thing it is describing. The
-                            // ones that need more room say it in a group's
-                            // footnote instead, below the card.
-                            // ONE LINE. A caption that wraps is what made
-                            // these rows taller than the rows above them, so the
-                            // Settings page had three different row heights in a
-                            // list that is otherwise uniform. It ellipsises, which
-                            // is the right failure: a trimmed caption still reads,
-                            // and a two-line one changes the shape of the page.
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                              height: 1.25,
-                            ),
-                          ),
+      child: PressScale(
+        child: InkWell(
+          onTap: () => _open(context),
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: quiet ? (supporting != null ? 56 : 52) : 0,
+            ),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: quiet ? 0 : AppSpacing.md,
+                vertical: quiet ? AppSpacing.xs : AppSpacing.sm,
+              ),
+              child: Row(
+                // CENTRED, with the glyph and the label column pinned back to the
+                // top by their own Aligns below.
+                //
+                // What this fixes: the value sat level with the row's TITLE on a row
+                // that is two lines tall, so it read as part of the title -- dead
+                // space under it, and nothing beside the caption. Centred, it sits on
+                // the row's own axis instead, which is what makes a column of six
+                // values look like a column.
+                //
+                // It was `start` for everything, which is what kept the icon against
+                // the FIRST line of the label. A Row cannot centre one child and
+                // top-align another, so the Row centres and those two are pinned back.
+                //
+                // Centring the value ALONE, inside a `start` Row, does nothing: such a
+                // Row hands its children a LOOSE height, so a `Center` around the
+                // value has no extra space to centre within and the value does not
+                // move. That was built, measured on a device, and shifted by zero
+                // pixels -- which is why this is at the Row and not on the Text.
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (icon != null && !quiet) ...[
+                    // Against the FIRST line of the label, as before. The Row now
+                    // centres, so the glyph is pinned back up here, and the nudge
+                    // keeps it on the label's optical centre rather than its box top.
+                    Align(
+                      alignment: Alignment.topLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Icon(
+                          icon,
+                          size: 20,
+                          color: tokens.textSecondary,
                         ),
-                    ],
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                  ],
+                  Expanded(
+                    flex: 2,
+                    // The Row's `center` hands this a TIGHT height -- the real row
+                    // height -- so the value measures against what the row actually
+                    // is rather than against a two-line guess. `mainAxisSize.min`
+                    // keeps the Column to its own two lines, which is the whole point:
+                    // the label sits at the TOP of the row while the value sits in
+                    // the MIDDLE of it.
+                    child: quiet
+                        ? labelColumn
+                        : Align(
+                            alignment: Alignment.topLeft,
+                            child: labelColumn,
+                          ),
                   ),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              // The value in the accent, so the row reads as "this is what you
-              // have" rather than as another label.
-              Flexible(
-                child: Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    color: scheme.primary,
-                    fontWeight: FontWeight.w600,
+                  const SizedBox(width: AppSpacing.sm),
+                  // The value in the secondary tone, so the row reads as "this is
+                  // what you have" rather than as another label.
+                  //
+                  // TIGHT, not loose. A loose Flexible that shrink-wraps a short
+                  // value leaves its unused flex share AFTER the last child, so
+                  // the trailing chevron stopped 59dp short of the row's right
+                  // edge and the value column was crooked. Tight forces the
+                  // value's slot to its share; the FittedBox still right-aligns
+                  // the text inside it, and the chevron sits on the edge.
+                  Flexible(
+                    fit: FlexFit.tight,
+                    child: shrinkValue
+                        // SCALE, not trim: the whole value is drawn, a few percent
+                        // smaller when the row is tight. FittedBox cannot shrink a
+                        // child that already fits, so short values are untouched.
+                        ? FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerRight,
+                            child: Text(
+                              value,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: valueStyle,
+                            ),
+                          )
+                        : Text(
+                            value,
+                            maxLines: quiet ? null : 1,
+                            overflow: quiet ? null : TextOverflow.ellipsis,
+                            textAlign: TextAlign.end,
+                            style: valueStyle,
+                          ),
                   ),
-                ),
+                  const SizedBox(width: AppSpacing.xs),
+                  Padding(
+                    padding: EdgeInsets.only(top: quiet ? 0 : 2),
+                    child: Icon(
+                      Icons.expand_more_rounded,
+                      size: 20,
+                      color: quiet ? roles.sub : tokens.textSecondary,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: AppSpacing.xs),
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Icon(
-                  Icons.expand_more_rounded,
-                  size: 20,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -203,15 +306,23 @@ class SettingsOptionRow<T> extends StatelessWidget {
       builder: (sheetContext) => _OptionSheet<T>(
         label: label,
         options: options,
-        selected: options.firstWhere(
-          (o) => (titleOf?.call(o) ?? '$o') == value,
-          orElse: () => options.first,
-        ),
+        selected:
+            selectedOption ??
+            options.firstWhere(
+              (o) => (titleOf?.call(o) ?? '$o') == value,
+              orElse: () => options.first,
+            ),
         titleOf: titleOf,
         subtitleOf: subtitleOf,
+        swatchOf: swatchOf,
+        badgeOf: badgeOf,
+        onPreview: onPreview,
       ),
     );
-    if (chosen != null) onSelected(chosen);
+    if (chosen != null) {
+      AppHaptics.select();
+      onSelected(chosen);
+    }
   }
 }
 
@@ -223,6 +334,9 @@ class _OptionSheet<T> extends StatelessWidget {
     required this.selected,
     this.titleOf,
     this.subtitleOf,
+    this.swatchOf,
+    this.badgeOf,
+    this.onPreview,
   });
 
   final String label;
@@ -230,11 +344,14 @@ class _OptionSheet<T> extends StatelessWidget {
   final T selected;
   final String Function(T)? titleOf;
   final String? Function(T)? subtitleOf;
+  final Widget Function(T)? swatchOf;
+  final String? Function(T)? badgeOf;
+  final void Function(T)? onPreview;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final scheme = Theme.of(context).colorScheme;
+    final themes = swatchOf != null && onPreview != null;
 
     return SafeArea(
       child: ConstrainedBox(
@@ -242,7 +359,8 @@ class _OptionSheet<T> extends StatelessWidget {
         // past that. A fixed height would either clip a long list or leave a
         // short one floating in an empty sheet.
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+          maxHeight:
+              MediaQuery.sizeOf(context).height * (swatchOf == null ? .7 : .90),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -255,12 +373,24 @@ class _OptionSheet<T> extends StatelessWidget {
                 AppSpacing.md,
                 AppSpacing.xs,
               ),
-              child: Text(
-                label,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
+              child: !themes
+                  ? Text(label, style: AppType.label(scheme))
+                  : Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Choose a theme',
+                            style: Theme.of(context).textTheme.headlineSmall
+                                ?.copyWith(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Close',
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.pop(context),
+                        ),
+                      ],
+                    ),
             ),
             Flexible(
               child: ListView.builder(
@@ -270,17 +400,37 @@ class _OptionSheet<T> extends StatelessWidget {
                   final option = options[i];
                   final title = titleOf?.call(option) ?? '$option';
                   final subtitle = subtitleOf?.call(option);
-                  final isSelected =
-                      title == (titleOf?.call(selected) ?? '$selected');
+                  final swatch = swatchOf?.call(option);
+                  final badge = badgeOf?.call(option);
+                  final isSelected = option == selected;
+                  if (themes) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: ThemeChoice(
+                        key: ValueKey('settings-option-$title'),
+                        title: title,
+                        subtitle: subtitle,
+                        swatch: swatch!,
+                        selected: isSelected,
+                        badge: badge,
+                        choose: () => Navigator.pop(context, option),
+                        preview: () => onPreview!(option),
+                        previewKey: ValueKey('settings-option-preview-$title'),
+                      ),
+                    );
+                  }
                   return ListTile(
                     key: ValueKey('settings-option-$title'),
-                    title: Text(title),
-                    subtitle: subtitle == null ? null : Text(subtitle),
+                    leading: swatch,
+                    selected: isSelected,
+                    title: Text(title, style: AppType.body(scheme)),
+                    subtitle: subtitle == null
+                        ? null
+                        : Text(subtitle, style: AppType.meta(scheme)),
                     trailing: isSelected
                         ? Icon(Icons.check_rounded, color: scheme.primary)
                         : null,
-                    selected: isSelected,
-                    onTap: () => Navigator.of(context).pop(option),
+                    onTap: () => Navigator.pop(context, option),
                   );
                 },
               ),
@@ -293,6 +443,8 @@ class _OptionSheet<T> extends StatelessWidget {
   }
 }
 
+/// A quiet tag beside an option's name ("Default" on the fresh-install
+/// family). It annotates the name; it is never the name.
 /// A settings row that opens a SCREEN — not a sheet.
 ///
 /// For the two settings that are not a choice from a list: categories and
@@ -304,122 +456,180 @@ class SettingsNavRow extends StatelessWidget {
   const SettingsNavRow({
     super.key,
     required this.label,
-    required this.value,
+    this.value,
     required this.onTap,
     this.supporting,
     this.icon,
+    this.labelSuffix,
+    this.valueWrap = false,
   });
 
   final String label;
-  final String value;
+
+  /// An optional widget drawn immediately AFTER [label], inside the label row.
+  ///
+  /// Used by the App icon row's 24dp preview. Keeping it in the label column
+  /// leaves the trailing value and chevron on the same right edge as every
+  /// other row, and leaves the row height unchanged.
+  final Widget? labelSuffix;
+
+  /// An optional fact on the right (a count). A navigation row whose only
+  /// value would be "Open" carries none: the chevron already says it opens.
+  final String? value;
   final VoidCallback onTap;
   final String? supporting;
   final IconData? icon;
 
+  /// Gives a value more room when text is enlarged on the settings page.
+  final bool valueWrap;
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = AppTokens.of(context);
+    final roles = DesignRoles.of(context);
+    final quiet = SettingsQuietScope.of(context);
+    final labelStyle = quiet
+        ? TextStyle(
+            fontFamily: 'Bricolage',
+            fontSize: 16,
+            fontWeight: FontWeight.w500,
+            fontVariations: const [FontVariation('wght', 500)],
+            color: roles.text,
+          )
+        : AppType.body(scheme);
+    final valueStyle = quiet
+        ? TextStyle(
+            fontFamily: 'Bricolage',
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+            fontVariations: const [FontVariation('wght', 500)],
+            color: roles.sub,
+          )
+        : AppType.body(scheme).copyWith(color: tokens.textSecondary);
+
+    Widget labelWidget = Text(
+      label,
+      maxLines: quiet ? null : 2,
+      overflow: quiet ? null : TextOverflow.ellipsis,
+      style: labelStyle,
+    );
+    if (labelSuffix != null) {
+      labelWidget = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(child: labelWidget),
+          const SizedBox(width: 6),
+          labelSuffix!,
+        ],
+      );
+    }
+
+    final supportingWidget = supporting == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Text(
+              supporting!,
+              maxLines: quiet ? null : 2,
+              overflow: quiet ? null : TextOverflow.ellipsis,
+              style: AppType.meta(scheme)
+                  .copyWith(color: quiet ? roles.sub : scheme.onSurfaceVariant),
+            ),
+          );
+
+    final labelColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [labelWidget, ?supportingWidget],
+    );
+
+    final wideValue =
+        valueWrap && quiet && MediaQuery.textScalerOf(context).scale(1) >= 1.3;
 
     return Semantics(
       button: true,
-      label: '$label, $value',
-      child: InkWell(
-        key: ValueKey('settings-nav-$label'),
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(AppRadii.medium),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.md,
-            vertical: AppSpacing.sm,
-          ),
-          child: Row(
-            // CENTRED, for the same reason and with the same structure as the
-            // option row above: the value centres on the row's axis, the label
-            // and glyph are pinned back to the top. A `start` Row hands its
-            // children a loose height, so centring the value on its own would do
-            // nothing at all.
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              if (icon != null) ...[
-                Align(
-                  alignment: Alignment.topLeft,
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Icon(icon, size: 20, color: scheme.onSurfaceVariant),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-              ],
-              Expanded(
-                flex: 2,
-                child: Align(
-                  alignment: Alignment.topLeft,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // THE LABEL NEVER WRAPS, and it is the wider of the two
-                      // columns.
-                      //
-                      // Both the label and the value are in a flex, and a value
-                      // like "15 built in, 0 yours" is long enough that a 50/50
-                      // split left "Categories" a column so narrow it broke over
-                      // two lines -- which is the row being taller than its
-                      // neighbours, again. The label is what the row IS, so it
-                      // gets the larger share and never wraps; the value is the
-                      // detail, so it is the one that ellipsises.
-                      Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyLarge,
-                      ),
-                      if (supporting != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 1),
-                          child: Text(
-                            supporting!,
-                            // ONE LINE. A caption that wraps is what made
-                            // these rows taller than the rows above them, so the
-                            // Settings page had three different row heights in a
-                            // list that is otherwise uniform. It ellipsises, which
-                            // is the right failure: a trimmed caption still reads,
-                            // and a two-line one changes the shape of the page.
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                              height: 1.25,
-                            ),
-                          ),
+      label: value == null || value!.isEmpty ? label : '$label, $value',
+      child: PressScale(
+        child: InkWell(
+          key: ValueKey('settings-nav-$label'),
+          onTap: () {
+            AppHaptics.tap();
+            onTap();
+          },
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: quiet ? (supporting != null ? 56 : 52) : 0,
+            ),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: quiet ? 0 : AppSpacing.md,
+                vertical: quiet ? AppSpacing.xs : AppSpacing.sm,
+              ),
+              child: Row(
+                // CENTRED, for the same reason and with the same structure as the
+                // option row above: the value centres on the row's axis, the label
+                // and glyph are pinned back to the top. A `start` Row hands its
+                // children a loose height, so centring the value on its own would do
+                // nothing at all.
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (icon != null && !quiet) ...[
+                    Align(
+                      alignment: Alignment.topLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Icon(
+                          icon,
+                          size: 20,
+                          color: tokens.textSecondary,
                         ),
-                    ],
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                  ],
+                  Expanded(
+                    // A wrapping value needs more room than the label, so the
+                    // short "App icon" label gives up its double share rather
+                    // than squeezing the two-line value back into one word.
+                    flex: wideValue ? 1 : 2,
+                    child: quiet
+                        ? labelColumn
+                        : Align(
+                            alignment: Alignment.topLeft,
+                            child: labelColumn,
+                          ),
                   ),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Flexible(
-                child: Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
+                  const SizedBox(width: AppSpacing.sm),
+                  if (value != null && value!.isNotEmpty)
+                    // TIGHT for the same reason as the option row: the value
+                    // takes its share of the row so the chevron lands on the
+                    // right edge, and its own alignment keeps short values
+                    // against that chevron.
+                    Flexible(
+                      fit: FlexFit.tight,
+                      flex: wideValue ? 2 : 1,
+                      child: Text(
+                        value!,
+                        maxLines: quiet ? null : 1,
+                        overflow: quiet ? null : TextOverflow.ellipsis,
+                        textAlign: TextAlign.end,
+                        style: valueStyle,
+                      ),
+                    ),
+                  const SizedBox(width: AppSpacing.xs),
+                  Padding(
+                    padding: EdgeInsets.only(top: quiet ? 0 : 2),
+                    child: Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: quiet ? roles.sub : tokens.textSecondary,
+                    ),
                   ),
-                ),
+                ],
               ),
-              const SizedBox(width: AppSpacing.xs),
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Icon(
-                  Icons.chevron_right_rounded,
-                  size: 20,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -467,8 +677,39 @@ class SettingsSwitchRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = AppTokens.of(context);
+    final roles = DesignRoles.of(context);
+    final quiet = SettingsQuietScope.of(context);
+
+    final labelStyle = quiet
+        ? TextStyle(
+            fontFamily: 'Bricolage',
+            fontSize: 16,
+            fontWeight: FontWeight.w500,
+            fontVariations: const [FontVariation('wght', 500)],
+            height: 1.4,
+            color: roles.text,
+          )
+        : AppType.body(scheme).copyWith(height: 1.5);
+    final labelWidget = Text(
+      label,
+      maxLines: quiet ? null : 1,
+      overflow: quiet ? null : TextOverflow.ellipsis,
+      style: labelStyle,
+    );
+    final supportingWidget = supporting == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Text(
+              supporting!,
+              maxLines: quiet ? null : 2,
+              overflow: quiet ? null : TextOverflow.ellipsis,
+              style: AppType.meta(scheme)
+                  .copyWith(color: quiet ? roles.sub : scheme.onSurfaceVariant),
+            ),
+          );
 
     // ONE announcement, label and state together, the way [SettingsOptionRow]
     // announces "label, currently value". A switch whose semantics are only the
@@ -479,163 +720,94 @@ class SettingsSwitchRow extends StatelessWidget {
       button: true,
       toggled: value,
       label: '$label, currently ${value ? 'on' : 'off'}',
-      child: InkWell(
-        onTap: () => onChanged(!value),
-        borderRadius: BorderRadius.circular(AppRadii.medium),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.md,
-            vertical: AppSpacing.sm,
-          ),
-          child: Row(
-            // START, where the option and nav rows centre.
-            //
-            // The option row centres and pins its label column and glyph back
-            // to the top with Aligns, so that its VALUE can sit on the row's
-            // axis. Measured, those Aligns do nothing in the places the family
-            // is actually used: a settings list is a ListView, so the Row's
-            // cross extent is unbounded, and an Align with no room to expand
-            // just shrink-wraps — what lands on the first line is the label
-            // column, because it is the tallest child, and the value and the
-            // chevron end up CENTRED on the block.
-            //
-            // Centred is right for a value, which is a fact about the whole
-            // row. It is wrong for a SWITCH, which has to read as attached to
-            // the label it switches: a toggle floating between a two-line label
-            // and its caption belongs to neither. `start` puts the label column
-            // and the switch on the same first line, with no Aligns to explain
-            // and no geometry to re-derive — at this row's real height it is
-            // also the half-pixel answer, since the Switch is as tall as the
-            // label block, but it is the one that stays correct if the block
-            // ever grows.
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (icon != null) ...[
-                // ON THE FIRST LINE, with the nudge that keeps a 20px glyph on
-                // the label's optical centre rather than its box top — the same
-                // nudge the option row uses.
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Icon(icon, size: 20, color: scheme.onSurfaceVariant),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-              ],
-              Expanded(
-                flex: 2,
-                // THE LABEL NEVER WRAPS, and it is the wider of the two
-                // columns, for the same reason as in the option row: the label
-                // is what the row IS, so it gets the larger share and the
-                // caption is the one that ellipsises.
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
+      child: PressScale(
+        child: InkWell(
+          onTap: () {
+            AppHaptics.toggle();
+            onChanged(!value);
+          },
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: quiet ? (supporting != null ? 56 : 52) : 0,
+            ),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: quiet ? 0 : AppSpacing.md,
+                vertical: quiet ? AppSpacing.xxs : AppSpacing.sm,
+              ),
+              child: Align(
+                // The quiet page centres the row on its 52/56dp band; the card
+                // callers keep the block against the first line, which is where
+                // a switch belongs beside its two-line label.
+                alignment: quiet ? Alignment.centerLeft : Alignment.topLeft,
+                child: Row(
+                  // CENTRED when the row is one line, START when it is two.
+                  //
+                  // With no caption there is exactly one label line beside a
+                  // 26dp track, and `start` left the track hanging from the
+                  // label's box top instead of sharing its centre line — the
+                  // switch read as floating above the words it switches. The
+                  // no-caption row therefore centres, which puts the label and
+                  // the track on one axis (and the 48dp tap target, being taller
+                  // than the text, is what the row's band then centres).
+                  //
+                  // With a caption the block is two lines, and a switch centred
+                  // on it belongs to neither: `start` keeps it beside the FIRST
+                  // line, which is the line it governs. That was built and
+                  // measured on a device, which is why the two cases differ
+                  // rather than both centring.
+                  crossAxisAlignment: quiet || supporting == null
+                      ? CrossAxisAlignment.center
+                      : CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyLarge,
-                    ),
-                    if (supporting != null)
+                    if (icon != null && !quiet) ...[
+                      // ON THE FIRST LINE, with the nudge that keeps a 20px glyph on
+                      // the label's optical centre rather than its box top — the same
+                      // nudge the option row uses.
                       Padding(
-                        padding: const EdgeInsets.only(top: 1),
-                        child: Text(
-                          supporting!,
-                          // ONE LINE, and ellipsised beyond it, so this row
-                          // never ends up taller than the rows around it.
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            height: 1.25,
-                          ),
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Icon(
+                          icon,
+                          size: 20,
+                          color: tokens.textSecondary,
                         ),
                       ),
+                      const SizedBox(width: AppSpacing.sm),
+                    ],
+                    Expanded(
+                      flex: 2,
+                      // THE LABEL NEVER WRAPS, and it is the wider of the two
+                      // columns, for the same reason as in the option row: the label
+                      // is what the row IS, so it gets the larger share and the
+                      // caption is the one that ellipsises.
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [labelWidget, ?supportingWidget],
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    // The app's own switch, not Material's: M3 grows the thumb
+                    // when the switch is on, so the two states were two shapes.
+                    // The row's Semantics above already says which setting this
+                    // is and whether it is on, so the switch adds no second
+                    // announcement.
+                    AppSwitch(
+                      value: value,
+                      onChanged: onChanged,
+                      excludeSemantics: true,
+                      // The row already press-scales as one control; the
+                      // switch must not scale a second time inside it.
+                      pressScale: false,
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(width: AppSpacing.sm),
-              // A real [Switch], not a tick or a chevron: the control's whole
-              // affordance is that you can see and hit it, and a bespoke one
-              // would be a second switch in the app to learn.
-              Switch(value: value, onChanged: onChanged),
-            ],
+            ),
           ),
         ),
       ),
-    );
-  }
-}
-
-/// One labelled group of rows, on the raised tier.
-///
-/// A card, not a bare heading plus loose rows: the groups are what make the page
-/// readable as a set of related things rather than as a queue, and the card edge
-/// is what shows where one ends.
-class SettingsGroup extends StatelessWidget {
-  const SettingsGroup({
-    super.key,
-    required this.title,
-    required this.children,
-    this.footnote,
-  });
-
-  final String title;
-  final List<Widget> children;
-
-  /// A line under the group, for the consequence of the setting rather than the
-  /// setting itself.
-  final String? footnote;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(
-            left: AppSpacing.xs,
-            bottom: AppSpacing.xs,
-          ),
-          child: Text(
-            title.toUpperCase(),
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.1,
-            ),
-          ),
-        ),
-        AppSurface(
-          tier: AppSurfaceTier.raised,
-          child: Column(
-            children: [
-              for (var i = 0; i < children.length; i++) ...[
-                if (i > 0) const Divider(height: 1, indent: AppSpacing.md),
-                children[i],
-              ],
-            ],
-          ),
-        ),
-        if (footnote != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.xs,
-              AppSpacing.xs,
-              AppSpacing.xs,
-              0,
-            ),
-            child: Text(
-              footnote!,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-      ],
     );
   }
 }

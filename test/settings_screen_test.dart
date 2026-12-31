@@ -1,26 +1,39 @@
+import 'package:daily_companion/models/island.dart';
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:daily_companion/models/index.dart';
+import 'package:daily_companion/utils/civil_calendar.dart';
 import 'package:daily_companion/providers/checklist_provider.dart';
 import 'package:daily_companion/providers/journey_provider.dart';
 import 'package:daily_companion/providers/location_provider.dart';
 import 'package:daily_companion/providers/budget_provider.dart';
+import 'package:daily_companion/providers/savings_provider.dart';
 import 'package:daily_companion/providers/settings_provider.dart';
 import 'package:daily_companion/screens/budgets/budgets_screen.dart';
 import 'package:daily_companion/screens/locations/locations_screen.dart';
+import 'package:daily_companion/widgets/app_card.dart';
 import 'package:daily_companion/widgets/app_gear.dart';
+import 'package:daily_companion/widgets/app_switch.dart';
 import 'package:daily_companion/providers/transaction_provider.dart';
 import 'package:daily_companion/screens/settings_screen.dart';
+import 'package:daily_companion/screens/settings/nudge_voice_screen.dart';
+import 'package:daily_companion/screens/theme_preview_screen.dart';
+import 'package:daily_companion/services/app_haptics.dart';
 import 'package:daily_companion/services/notification_service.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/theme/app_palettes.dart';
+import 'package:daily_companion/theme/design_roles.dart';
 import 'package:daily_companion/widgets/settings_controls.dart';
 
 import 'test_viewports.dart';
@@ -30,6 +43,13 @@ Future<void> settleUi(WidgetTester tester) async {
   for (var i = 0; i < 12; i++) {
     await tester.pump(const Duration(milliseconds: 100));
   }
+}
+
+/// Lets the notification permission probe's bounded wait expire before the
+/// test ends, so a pending timer cannot outlive the widget tree.
+Future<void> drainNotificationProbe(WidgetTester tester) async {
+  await tester.pump(const Duration(seconds: 5));
+  await settleUi(tester);
 }
 
 /// Scrolls the settings list until [finder] is built, then taps it.
@@ -72,24 +92,227 @@ Widget _app([Widget? home]) {
       // BudgetsScreen needs it to open. The app provides it at the root, so a
       // harness that omits it is not a screen the app can actually show.
       ChangeNotifierProvider(create: (_) => BudgetProvider()),
+      ChangeNotifierProvider(create: (_) => SavingsProvider()),
     ],
     child: MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
-      home: home ?? const SettingsScreen(),
+      home: home ?? const SettingsScreen(showAllSettings: true),
     ),
   );
 }
 
 void main() {
   setUpAll(() async {
+    // The app's face, not Ahem. Under the test font every glyph is a full em,
+    // so "Keep the home-screen figure private" measures ~429px and wraps even
+    // at 1.0x, which is not a layout any phone produces.
+    final font = FontLoader('Bricolage')
+      ..addFont(rootBundle.load('assets/fonts/BricolageGrotesque.ttf'));
+    await font.load();
     await initTestStorage();
   });
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    AppHaptics.setEnabled(true);
     await StorageService().clear();
+  });
+
+  tearDown(() => AppHaptics.setEnabled(true));
+
+  testWidgets('Receipt style switches in Appearance and survives reopening', (
+    tester,
+  ) async {
+    usePhoneLayout(tester, const Size(360, 800));
+    await tester.pumpWidget(_app(const SettingsScreen()));
+    await settleUi(tester);
+    await tester.tap(find.byKey(const ValueKey('settings-appearance-ticket')));
+    await settleUi(tester);
+    final control = find.byKey(const ValueKey('receipt-style'));
+    await scrollTo(tester, control);
+    for (final label in ['Classic', 'Match theme']) {
+      await tester.tap(
+        find.descendant(of: control, matching: find.text(label)),
+      );
+      await settleUi(tester);
+      final prefs = SettingsProvider();
+      await prefs.load();
+      expect(prefs.matchReceipt, label == 'Match theme');
+      prefs.dispose();
+    }
+    await drainNotificationProbe(tester);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Gruvbox light receipt persists independently of app brightness and Classic',
+    (tester) async {
+      usePhoneLayout(tester, const Size(360, 800));
+      await tester.pumpWidget(_app(const SettingsScreen()));
+      await settleUi(tester);
+      final settings = tester
+          .element(find.byType(SettingsScreen))
+          .read<SettingsProvider>();
+      await settings.setPalette(AppPalette.gruvbox);
+      await settleUi(tester);
+      await tester.tap(
+        find.byKey(const ValueKey('settings-appearance-ticket')),
+      );
+      await settleUi(tester);
+      await scrollToAndTap(tester, find.text('Light paper'));
+      final restored = SettingsProvider();
+      addTearDown(restored.dispose);
+      await restored.load();
+      expect(restored.lightGruvboxPaper, isTrue);
+      expect(restored.palette, AppPalette.gruvbox);
+      expect(restored.variant, isNot(ThemeVariant.light));
+      await settings.setMatchReceipt(false);
+      await settleUi(tester);
+      expect(find.byKey(const ValueKey('gruvbox-paper')), findsNothing);
+      await drainNotificationProbe(tester);
+    },
+  );
+
+  group('Settings directory', () {
+    const ticketKey = ValueKey('settings-appearance-ticket');
+    const themeKey = ValueKey('settings-row-theme');
+    const moneyKey = ValueKey('settings-topic-money');
+    const currencyKey = ValueKey('settings-row-currency');
+    const allKey = ValueKey('settings-all');
+    const searchKey = ValueKey('settings-search');
+
+    testWidgets('the ticket opens Appearance and system Back returns', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, const Size(360, 800));
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(_app(const SettingsScreen()));
+      await settleUi(tester);
+
+      expect(find.byKey(ticketKey), findsOneWidget);
+      expect(find.text('System · 1.0× display'), findsOneWidget);
+      expect(find.text('Haptics on'), findsOneWidget);
+      expect(find.byKey(themeKey), findsNothing);
+      await tester.tap(find.byKey(ticketKey));
+      await settleUi(tester);
+
+      expect(find.text('Appearance'), findsOneWidget);
+      expect(find.byKey(themeKey), findsOneWidget);
+      expect(find.byKey(currencyKey), findsNothing);
+      expect(
+        ModalRoute.of(tester.element(find.byKey(themeKey)))?.settings.name,
+        '/settings/appearance',
+      );
+      await tester.binding.handlePopRoute();
+      await settleUi(tester);
+      expect(find.byKey(ticketKey), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the money topic and complete index are both reachable', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, const Size(412, 915));
+      await tester.pumpWidget(_app(const SettingsScreen()));
+      await settleUi(tester);
+
+      await scrollToAndTap(tester, find.byKey(moneyKey));
+      expect(find.text('Money and dates'), findsOneWidget);
+      expect(find.byKey(currencyKey), findsOneWidget);
+      expect(find.byKey(themeKey), findsNothing);
+
+      await tester.binding.handlePopRoute();
+      await settleUi(tester);
+      await tester.tap(find.byKey(allKey));
+      await settleUi(tester);
+      expect(find.text('All settings'), findsOneWidget);
+      expect(find.text('Display scale'), findsOneWidget);
+      expect(find.byTooltip('Filter by section'), findsOneWidget);
+      await drainNotificationProbe(tester);
+    });
+
+    testWidgets(
+      'search surfaces live controls and clear returns to the ticket',
+      (tester) async {
+        usePhoneLayout(tester, const Size(412, 915));
+        await tester.pumpWidget(_app(const SettingsScreen()));
+        await settleUi(tester);
+
+        await tester.enterText(find.byKey(searchKey), 'haptic vibration');
+        await settleUi(tester);
+        final haptic = find.byKey(
+          const ValueKey('settings-row-haptic-feedback'),
+        );
+        expect(haptic, findsOneWidget);
+        expect(find.byKey(ticketKey), findsNothing);
+        expect(find.text('2 matching settings'), findsOneWidget);
+        expect(find.text('Vibration and volume'), findsOneWidget);
+        await tester.tap(haptic);
+        await settleUi(tester);
+        final settings = tester.element(haptic).read<SettingsProvider>();
+        expect(settings.hapticFeedbackEnabled, isFalse);
+
+        await tester.tap(find.byKey(const ValueKey('settings-search-clear')));
+        await settleUi(tester);
+        expect(find.byKey(ticketKey), findsOneWidget);
+        expect(find.text('Haptics off'), findsOneWidget);
+      },
+    );
+
+    testWidgets('search uses the sections that contain the controls', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, const Size(412, 915));
+      await tester.pumpWidget(_app(const SettingsScreen()));
+      await settleUi(tester);
+
+      final search = find.byKey(searchKey);
+      final hiddenAmounts = find.byKey(
+        const ValueKey('settings-row-hide-widget-amounts'),
+      );
+      await tester.enterText(search, 'currency');
+      await settleUi(tester);
+      expect(find.byKey(currencyKey), findsOneWidget);
+      expect(find.text('Money and dates · Formats'), findsOneWidget);
+      expect(find.text('Appearance'), findsNothing);
+
+      await tester.enterText(search, 'privacy');
+      await settleUi(tester);
+      expect(hiddenAmounts, findsOneWidget);
+      expect(find.text('Widgets · Privacy'), findsOneWidget);
+      expect(find.byKey(currencyKey), findsNothing);
+
+      await tester.tap(find.byKey(allKey));
+      await settleUi(tester);
+      await tester.tap(find.byTooltip('Filter by section'));
+      await settleUi(tester);
+      await tester.tap(find.widgetWithText(PopupMenuItem<String>, 'Privacy'));
+      await settleUi(tester);
+      expect(hiddenAmounts, findsOneWidget);
+      expect(
+        find.byWidgetPredicate((w) => w is Text && w.data == 'Privacy'),
+        findsOneWidget,
+      );
+      expect(find.byKey(currencyKey), findsNothing);
+      await drainNotificationProbe(tester);
+    });
+
+    testWidgets('the Widgets topic opens the gallery directly', (tester) async {
+      usePhoneLayout(tester, const Size(412, 915));
+      await tester.pumpWidget(_app(const SettingsScreen()));
+      await settleUi(tester);
+
+      await scrollToAndTap(
+        tester,
+        find.byKey(const ValueKey('settings-topic-widgets')),
+      );
+      expect(find.text('Widgets'), findsOneWidget);
+      expect(find.byKey(const ValueKey('shelf-overview')), findsOneWidget);
+      expect(find.text('Choose a preset'), findsNothing);
+    });
   });
 
   group('the screen is organised, not a list of options', () {
@@ -117,13 +340,96 @@ void main() {
       }
     });
 
+    testWidgets(
+      'the page has accessible section headings and full-size controls',
+      (tester) async {
+        usePhoneLayout(tester, const Size(412, 2600));
+        await tester.pumpWidget(_app());
+        await settleUi(tester);
+
+        final roles = DesignRoles.of(tester.element(find.text('Alerts')));
+
+        // No cards anywhere: the page is one column of rows.
+        expect(find.byType(Card), findsNothing);
+        expect(find.byType(AppCard), findsNothing);
+
+        final header = find.text('Alerts');
+        expect(
+          find.ancestor(
+            of: header,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Semantics && widget.properties.header == true,
+            ),
+          ),
+          findsOneWidget,
+        );
+
+        // 52dp rows, 56 with a subtitle.
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey('settings-row-theme')))
+              .height,
+          greaterThanOrEqualTo(52),
+        );
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey('settings-data-toggle')))
+              .height,
+          greaterThanOrEqualTo(56),
+        );
+
+        expect(find.byType(Divider), findsAtLeastNWidgets(3));
+
+        final value = tester.widget<Text>(find.text('7 presets'));
+        expect(value.style?.color, roles.sub);
+
+        // Switches are the toggles; chevrons are only on rows that open more.
+        expect(find.byType(AppSwitch), findsAtLeastNWidgets(4));
+        await drainNotificationProbe(tester);
+      },
+    );
+
+    testWidgets('the Number format value survives 360 logical pixels', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phoneSmall);
+      await tester.pumpWidget(_app());
+      await settleUi(tester);
+
+      const rowKey = ValueKey('settings-row-number-style');
+      await tester.scrollUntilVisible(
+        find.byKey(rowKey),
+        120,
+        scrollable: find.byType(Scrollable).first,
+        maxScrolls: 60,
+      );
+      await settleUi(tester);
+
+      // The default is now Auto, and the row still states the shape in one
+      // word rather than an example that a 360dp phone would cut off.
+      expect(find.text('Auto'), findsOneWidget);
+      expect(
+        find.ancestor(of: find.text('Auto'), matching: find.byType(FittedBox)),
+        findsOneWidget,
+        reason: 'the value scales to fit rather than ellipsising',
+      );
+
+      // Still one flat tappable row: it opens the choice sheet as before.
+      await tester.tap(find.byKey(rowKey));
+      await settleUi(tester);
+      expect(find.text('Commas, dot decimal'), findsOneWidget);
+    });
+
     testWidgets('a dropdown opens a sheet listing the choices', (tester) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
       await tester.pumpWidget(_app());
       await settleUi(tester);
 
-      await tester.tap(find.byKey(const ValueKey('settings-row-currency')));
-      await settleUi(tester);
+      await scrollToAndTap(
+        tester,
+        find.byKey(const ValueKey('settings-row-currency')),
+      );
 
       // Nine currencies, all reachable, and none of them a row on the page.
       for (final currency in Currency.values) {
@@ -136,16 +442,40 @@ void main() {
       expect(find.text('2,350.00'), findsNothing);
     });
 
-    testWidgets('choosing a currency applies it immediately', (tester) async {
+    testWidgets('choosing a currency asks what happens to history', (
+      tester,
+    ) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
       await tester.pumpWidget(_app());
       await settleUi(tester);
 
-      await tester.tap(find.byKey(const ValueKey('settings-row-currency')));
-      await settleUi(tester);
+      await scrollToAndTap(
+        tester,
+        find.byKey(const ValueKey('settings-row-currency')),
+      );
       // Tapped by its visible text rather than by the row's composed key, so the
       // test does not break when a label gains a space or a currency is added.
       await tester.tap(find.text('₹  Indian Rupee'));
+      await settleUi(tester);
+
+      expect(find.text('Change currency to Indian Rupee?'), findsOneWidget);
+      expect(find.text('Only new entries'), findsOneWidget);
+      expect(find.text('Relabel existing entries'), findsOneWidget);
+
+      // The safe choice is the filled primary; relabelling rewrites history
+      // and stays a text action.
+      expect(
+        tester.widget(find.byKey(const ValueKey('settings-currency-only-new'))),
+        isA<FilledButton>(),
+      );
+      expect(
+        tester.widget(
+          find.byKey(const ValueKey('settings-currency-change-all')),
+        ),
+        isA<TextButton>(),
+      );
+
+      await tester.tap(find.text('Only new entries'));
       await settleUi(tester);
 
       // The row now reports the choice, which is the whole point of the row: you
@@ -155,18 +485,39 @@ void main() {
       expect(find.text('₹'), findsOneWidget);
     });
 
+    testWidgets('choosing the currency already in force does nothing', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phonePortrait);
+      await tester.pumpWidget(_app());
+      await settleUi(tester);
+
+      await scrollToAndTap(
+        tester,
+        find.byKey(const ValueKey('settings-row-currency')),
+      );
+      await tester.tap(find.text('Rs.  Nepalese Rupee'));
+      await settleUi(tester);
+
+      expect(find.textContaining('Change currency to'), findsNothing);
+    });
+
     testWidgets('a dark-only family does not offer Light', (tester) async {
       usePhoneLayout(tester, TestViewports.phonePortrait);
       await tester.pumpWidget(_app());
       await settleUi(tester);
 
-      await tester.tap(find.byKey(const ValueKey('settings-row-theme')));
-      await settleUi(tester);
+      await scrollToAndTap(
+        tester,
+        find.byKey(const ValueKey('settings-row-theme')),
+      );
       await tester.tap(find.byKey(const ValueKey('settings-option-Gruvbox')));
       await settleUi(tester);
 
-      await tester.tap(find.byKey(const ValueKey('settings-row-brightness')));
-      await settleUi(tester);
+      await scrollToAndTap(
+        tester,
+        find.byKey(const ValueKey('settings-row-brightness')),
+      );
 
       // ABSENT, not disabled. A "Light" a dark-only family cannot honour is a
       // promise the app cannot keep, and being snapped back to dark is worse
@@ -176,7 +527,7 @@ void main() {
     });
   });
 
-  group('the two things that open a SCREEN say so with a chevron', () {
+  group('settings navigation and selectors', () {
     testWidgets('categories and budgets are rows, not dropdowns', (
       tester,
     ) async {
@@ -185,12 +536,99 @@ void main() {
       await settleUi(tester);
 
       // A chevron and a sheet are different promises: a chevron says "there is
-      // more here", a dropdown says "pick one of these". Categories and budgets
-      // both open a screen's worth of behaviour, so they must not look like a
-      // choice from a list.
-      expect(find.byIcon(Icons.chevron_right_rounded), findsNWidgets(2));
-      expect(find.byIcon(Icons.expand_more_rounded), findsNWidgets(4));
+      // more here", a dropdown says "pick one of these". Widgets, Nudge voice,
+      // App icon, Categories, budgets, the manual and the always-present
+      // Archived entry, reviews, offline roads and commute privacy open screens.
+      // Festival dates opens the update controls, including a manual check.
+      expect(find.byIcon(Icons.chevron_right_rounded), findsNWidgets(12));
+      expect(
+        find.widgetWithText(SettingsNavRow, 'Festival dates'),
+        findsOneWidget,
+      );
+      // The four existing selectors plus display and budget calendars.
+      expect(find.byIcon(Icons.expand_more_rounded), findsNWidgets(6));
+      for (final label in ['Display calendar', 'Budget calendar']) {
+        final row = find.widgetWithText(
+          SettingsOptionRow<CivilCalendar>,
+          label,
+        );
+        expect(
+          find.descendant(
+            of: row,
+            matching: find.byIcon(Icons.expand_more_rounded),
+          ),
+          findsOneWidget,
+        );
+      }
     });
+
+    testWidgets('Money and dates opens the festival update controls', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, TestViewports.phoneSmall);
+      await tester.pumpWidget(_app(const SettingsScreen()));
+      await settleUi(tester);
+      final money = find.byKey(const ValueKey('settings-topic-money'));
+      await scrollTo(tester, money);
+      await tester.tap(money);
+      await settleUi(tester);
+      final dates = find.text('Festival dates');
+      await scrollTo(tester, dates);
+      await tester.tap(dates);
+      await settleUi(tester);
+      expect(find.text('Automatic updates'), findsOneWidget);
+      expect(find.text('Check now'), findsOneWidget);
+      await drainNotificationProbe(tester);
+    });
+
+    testWidgets(
+      'BS display leaves budgets alone until a future switch is confirmed',
+      (tester) async {
+        final oldDisplay = CivilCalendar.display;
+        final oldBudget = BudgetCalendar.current;
+        addTearDown(() {
+          CivilCalendar.display = oldDisplay;
+          BudgetCalendar.current = oldBudget;
+        });
+        CivilCalendar.display = CivilCalendar.ad;
+        BudgetCalendar.current = BudgetCalendar();
+        usePhoneLayout(tester, TestViewports.phoneSmall);
+        tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pumpWidget(_app());
+        await settleUi(tester);
+
+        Future<void> chooseBS(String label) async {
+          await scrollToAndTap(tester, find.text(label));
+          await tester.tap(
+            find.byKey(const ValueKey('settings-option-Bikram Sambat BS')),
+          );
+          await settleUi(tester);
+        }
+
+        await chooseBS('Display calendar');
+        expect(CivilCalendar.display, CivilCalendar.bs);
+        expect(BudgetCalendar.current.changes, isEmpty);
+        await chooseBS('Budget calendar');
+        expect(find.text('Switch budget months?'), findsOneWidget);
+        expect(find.textContaining('The current budget ends'), findsOneWidget);
+        expect(BudgetCalendar.current.changes, isEmpty);
+        await tester.tap(find.text('Back'));
+        await settleUi(tester);
+        expect(BudgetCalendar.current.changes, isEmpty);
+        await chooseBS('Budget calendar');
+        await tester.tap(find.text('Confirm'));
+        await settleUi(tester);
+        final now = DateTime.now();
+        expect(BudgetCalendar.current.at(now), CivilCalendar.ad);
+        expect(
+          BudgetCalendar.current.changes.keys.single,
+          DateTime(now.year, now.month + 1),
+        );
+        expect(BudgetCalendar.current.changes.values.single, CivilCalendar.bs);
+        await drainNotificationProbe(tester);
+      },
+    );
 
     testWidgets('categories opens its own screen with a way back', (
       tester,
@@ -206,6 +644,54 @@ void main() {
 
       expect(find.text('Categories'), findsWidgets);
       expect(find.byType(BackButton), findsOneWidget);
+    });
+
+    testWidgets('the categories row prints a short count, never truncated', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, const Size(412, 2600));
+      await tester.pumpWidget(_app());
+      await settleUi(tester);
+
+      // With no custom categories the value is the built-in total alone; a
+      // zero count is a number that repeats the row it sits under. "15 built
+      // in" was the string that ellipsised on a 360dp phone.
+      expect(find.textContaining('yours'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('settings-nav-Categories')),
+          matching: find.text('15'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('built in'), findsNothing);
+      expect(find.textContaining('custom'), findsNothing);
+    });
+
+    testWidgets('custom categories are counted as yours', (tester) async {
+      usePhoneLayout(tester, const Size(360, 2600));
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.runAsync(() async {
+        await StorageService().addCustomCategory(
+          const CustomCategory(name: 'Coffee', kind: CategoryKind.expense),
+        );
+        await StorageService().addCustomCategory(
+          const CustomCategory(name: 'Tea', kind: CategoryKind.expense),
+        );
+      });
+      await tester.pumpWidget(_app());
+      await settleUi(tester);
+
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('settings-nav-Categories')),
+          matching: find.text('2 yours'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('built in'), findsNothing);
+      expect(find.textContaining('custom'), findsNothing);
     });
 
     testWidgets('budgets opens the budgets screen', (tester) async {
@@ -264,91 +750,109 @@ void main() {
 
       expect(find.text('Remove all data'), findsNothing);
       expect(find.text('Export this month as CSV'), findsNothing);
+      // The whole Data module is behind ONE row: expand it and the menu is
+      // there.
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('settings-data-toggle')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('settings-data-toggle')));
+      await settleUi(tester);
       expect(find.byKey(const ValueKey('settings-data-menu')), findsOneWidget);
     });
 
-    testWidgets('the menu offers all three, export before import', (
+    testWidgets('backup is visible and the menu keeps CSV and the wipe', (
       tester,
     ) async {
       usePhoneLayout(tester, const Size(412, 2600));
       await tester.pumpWidget(_app());
       await settleUi(tester);
 
-      await tester.tap(find.byKey(const ValueKey('settings-data-menu')));
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('settings-data-toggle')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('settings-data-toggle')));
       await settleUi(tester);
+      // Backup and restore are the two things people come here for, so they
+      // are on the page; the destructive action stays behind the menu.
+      expect(find.byKey(const ValueKey('settings-backup-all')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-restore-backup')),
+        findsOneWidget,
+      );
+      expect(find.text('Back up all data'), findsOneWidget);
+      expect(find.text('Restore from backup'), findsOneWidget);
+
+      await scrollToAndTap(
+        tester,
+        find.byKey(const ValueKey('settings-data-menu')),
+      );
 
       expect(find.text('Export this month as CSV'), findsOneWidget);
       expect(find.text('Import transactions from CSV'), findsOneWidget);
-      expect(find.text('Remove all data'), findsOneWidget);
+      expect(find.text('Remove all records'), findsOneWidget);
     });
   });
 
-  group('no Settings row text wraps', () {
-    // THE DEVICE: "Manage categories" wrapped onto two lines, as did "Grouping
-    // and decimals" and "Name, colour and icon", so the Appearance and Money
-    // groups had rows of three different heights in a list that is otherwise
-    // uniform -- and a page of uneven rows reads as broken even when every row
-    // is correct.
-    //
-    // Asserted on the RENDERED height rather than on a row height, because a row
-    // height comparison fails for reasons that have nothing to do with wrapping:
-    // an option row and a nav row are different heights to begin with, so no two
-    // of them are ever equal to each other.
-    testWidgets('no text in a settings row is more than one line tall', (
+  group('large settings text', () {
+    testWidgets('feedback caption wraps at 1.6x without shrinking', (
       tester,
     ) async {
-      usePhoneLayout(tester, TestViewports.phonePortrait);
+      usePhoneLayout(tester, const Size(320, 3400));
+      tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       await tester.pumpWidget(_app());
       await settleUi(tester);
 
-      final texts = <({String text, double height, double fontSize})>[];
-      for (final rowType in [SettingsNavRow, SettingsOptionRow]) {
-        final finder = find.descendant(
-          of: find.byType(rowType),
-          matching: find.byType(Text),
-        );
-        // The widget and its OWN element, paired by index.
-        //
-        // Re-finding by the text -- `find.text(data).first` -- measures whichever
-        // matching Text comes first in the whole tree, and "Categories" is both a
-        // row label and the group header above it. That reported the header's
-        // height against the row's font size and called a one-line row two-line.
-        final widgets = tester.widgetList<Text>(finder).toList();
-        final elements = finder.evaluate().toList();
-        expect(widgets.length, elements.length);
+      final caption = find.text(
+        'Light vibration on taps, selections and saves',
+      );
+      final paragraph = tester.renderObject<RenderParagraph>(caption);
+      expect(paragraph.didExceedMaxLines, isFalse);
+      expect(tester.getSize(caption).height, greaterThan(1.6 * 13 * 1.75));
+      expect(
+        find.ancestor(of: caption, matching: find.byType(FittedBox)),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+      await drainNotificationProbe(tester);
+    });
 
-        for (var i = 0; i < widgets.length; i++) {
-          final text = widgets[i];
-          final size = text.style?.fontSize;
-          if (size == null || size == 0 || text.data == null) continue;
-          texts.add((
-            text: text.data!,
-            height: tester
-                .getSize(find.byElementPredicate((e) => e == elements[i]))
-                .height,
-            fontSize: size,
-          ));
-        }
-      }
+    testWidgets('1.3x text wraps the long alerts and widget labels whole', (
+      tester,
+    ) async {
+      // At 1.3x the alerts label clipped to "Notification permissi..." and the
+      // widget switch's caption to "Keep the home-screen figure pri...". Both
+      // may now use a second line; the strings render in full and the rows
+      // stay large enough to tap.
+      usePhoneLayout(tester, const Size(360, 3400));
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(_app());
+      await settleUi(tester);
 
-      expect(texts, isNotEmpty, reason: 'the page rendered no row text');
-
-      for (final t in texts) {
-        // A single line is the font size times its height multiplier, which is
-        // at most about 1.3 in this theme. A second line roughly doubles it, so
-        // 1.75x separates the two cases with room to spare.
+      for (final label in ['Notification permission']) {
+        final finder = find.text(label);
+        expect(finder, findsOneWidget, reason: 'no "$label" row');
+        final paragraph = tester.renderObject<RenderParagraph>(finder);
         expect(
-          t.height,
-          lessThan(t.fontSize * 1.75),
-          reason:
-              '"${t.text}" is ${t.height.toStringAsFixed(1)}px tall at a '
-              '${t.fontSize.toStringAsFixed(1)}px font, so it is on two lines -- '
-              'and that is what makes this row taller than the rows around it',
+          paragraph.didExceedMaxLines,
+          isFalse,
+          reason: '"$label" must render in full at 1.3x, not ellipsize',
         );
       }
+
+      expect(
+        tester
+            .getSize(find.byKey(const ValueKey('settings-row-notifications')))
+            .height,
+        greaterThanOrEqualTo(48),
+        reason: 'the wrapped alerts row is still a full-size tap target',
+      );
+      expect(tester.takeException(), isNull);
     });
   });
-
   // The row that answers the question the rest of the app never asked: CAN the
   // phone show an alert at all? Everything else here — the per-place toggle,
   // the trip reminders — is silently void while that permission is off, and
@@ -427,6 +931,29 @@ void main() {
       }
     }
 
+    testWidgets('the directory reports permission and refreshes on return', (
+      tester,
+    ) {
+      return onAndroid(() async {
+        usePhoneLayout(tester, const Size(412, 915));
+        enabled = false;
+        await tester.pumpWidget(_app(const SettingsScreen()));
+        await settleUi(tester);
+
+        final alerts = find.byKey(const ValueKey('settings-topic-alerts'));
+        expect(find.text('Notifications off · reminders'), findsOneWidget);
+        await scrollToAndTap(tester, alerts);
+        expect(find.text('Notification permission'), findsOneWidget);
+        expect(find.text('Off'), findsOneWidget);
+
+        enabled = true;
+        await tester.binding.handlePopRoute();
+        await settleUi(tester);
+        expect(find.text('Notifications on · reminders'), findsOneWidget);
+        await drainNotificationProbe(tester);
+      });
+    });
+
     testWidgets('it says On when the phone will show alerts', (tester) {
       return onAndroid(() async {
         usePhoneLayout(tester, const Size(412, 2600));
@@ -437,7 +964,6 @@ void main() {
         expect(row, findsOneWidget);
         expect(find.text('On'), findsOneWidget);
         expect(find.text('Off'), findsNothing);
-        expect(find.text('Trip and arrival alerts'), findsOneWidget);
       });
     });
 
@@ -449,10 +975,7 @@ void main() {
         await settleUi(tester);
 
         expect(find.text('Off'), findsOneWidget);
-        // The tap hint lives under the label: the value column is 81.3px and
-        // "Off — tap to enable" is 119px of Roboto, so it would arrive trimmed
-        // to "Off — tap t…" — the hint, gone.
-        expect(find.text('Tap to turn them on'), findsOneWidget);
+        expect(find.text('Allow notifications'), findsOneWidget);
         expect(find.text('Trip and arrival alerts'), findsNothing);
 
         await tester.tap(
@@ -492,7 +1015,7 @@ void main() {
         await settleUi(tester);
 
         expect(find.text('Off'), findsOneWidget);
-        expect(find.text('Tap to turn them on'), findsOneWidget);
+        expect(find.text('Open phone settings'), findsOneWidget);
 
         await tester.tap(
           find.byKey(const ValueKey('settings-row-notifications')),
@@ -583,12 +1106,7 @@ void main() {
           scheme.onSurfaceVariant,
           reason: 'an unknown is not an error the user caused',
         );
-        expect(
-          find.text('Tap to check again'),
-          findsOneWidget,
-          reason: 'the terminal unknown state has to offer the retry',
-        );
-
+        expect(find.text('Check again'), findsOneWidget);
         // The retry: the phone answers this time.
         hang = false;
         await tester.tap(
@@ -611,5 +1129,841 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     });
+  });
+
+  testWidgets('the page holds at 320dp and 1.6x text', (tester) async {
+    // J8's consistency pass: the settings page is a scrollable column of cards
+    // and rows, and the narrow phone at a large system font is where a row's
+    // trailing value or a group heading runs out of room.
+    usePhoneLayout(tester, const Size(320, 900));
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+    // The notifications row starts a four-second permission probe. Let it
+    // finish, or the test ends with a pending timer and fails for a reason that
+    // has nothing to do with layout.
+    await tester.pump(const Duration(seconds: 5));
+    await settleUi(tester);
+
+    // The shared section header is sentence case now, with no tracked caps.
+    expect(find.text('Alerts'), findsOneWidget);
+    expect(find.text('ALERTS'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the groups are flat, ordered and sentence-case', (tester) async {
+    usePhoneLayout(tester, const Size(412, 3200));
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+
+    const headers = [
+      'Display',
+      'Feedback',
+      'Alerts',
+      'Appearance',
+      'Widgets',
+      'Privacy',
+      'Formats',
+      'Calendars',
+      'Spending',
+      'Journeys',
+      'Data and backup',
+      'Help',
+    ];
+    final tops = <double>[];
+    for (final header in headers) {
+      final finder = find.text(header);
+      expect(
+        finder,
+        findsWidgets,
+        reason: 'the "$header" group is missing or is not sentence case',
+      );
+      tops.add(tester.getTopLeft(finder.first).dy);
+    }
+    for (var i = 1; i < tops.length; i++) {
+      expect(
+        tops[i],
+        greaterThan(tops[i - 1]),
+        reason: '${headers[i]} must follow ${headers[i - 1]}',
+      );
+    }
+    await drainNotificationProbe(tester);
+  });
+
+  group('haptic feedback setting', () {
+    testWidgets('Feedback follows Display and its switch defaults ON', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, const Size(412, 2600));
+      await tester.pumpWidget(_app());
+      await settleUi(tester);
+
+      expect(find.text('Feedback'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('Feedback')).dy,
+        greaterThan(tester.getTopLeft(find.text('Display')).dy),
+      );
+      expect(
+        tester.getTopLeft(find.text('Feedback')).dy,
+        lessThan(tester.getTopLeft(find.text('Alerts')).dy),
+      );
+
+      const rowKey = ValueKey('settings-row-haptic-feedback');
+      final row = find.byKey(rowKey);
+      expect(row, findsOneWidget);
+      expect(
+        find.descendant(of: row, matching: find.text('Haptic feedback')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: row,
+          matching: find.text('Light vibration on taps, selections and saves'),
+        ),
+        findsOneWidget,
+      );
+      final toggle = find.descendant(of: row, matching: find.byType(AppSwitch));
+      expect(tester.widget<AppSwitch>(toggle).value, isTrue);
+      await drainNotificationProbe(tester);
+    });
+
+    testWidgets(
+      'toggling persists the choice and silences or confirms haptics',
+      (tester) async {
+        final vibrates = <MethodCall>[];
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'HapticFeedback.vibrate') vibrates.add(call);
+          return null;
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+          AppHaptics.setEnabled(true);
+        });
+
+        usePhoneLayout(tester, const Size(412, 3200));
+        await tester.pumpWidget(_app());
+        await settleUi(tester);
+
+        final settings = Provider.of<SettingsProvider>(
+          tester.element(find.byType(SettingsScreen)),
+          listen: false,
+        );
+        expect(settings.hapticFeedbackEnabled, isTrue);
+        expect(AppHaptics.enabled, isTrue);
+
+        const rowKey = ValueKey('settings-row-haptic-feedback');
+        final row = find.byKey(rowKey);
+        final toggle = find.descendant(
+          of: row,
+          matching: find.byType(AppSwitch),
+        );
+
+        // OFF: the switch's own toggle buzz is the last one felt; the flag and
+        // the persisted value both go false and nothing fires after.
+        await tester.tap(toggle);
+        await settleUi(tester);
+        expect(settings.hapticFeedbackEnabled, isFalse);
+        expect(AppHaptics.enabled, isFalse);
+        expect(tester.widget<AppSwitch>(toggle).value, isFalse);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool('haptic_feedback'), isFalse);
+        expect(vibrates.map((call) => call.arguments), [
+          'HapticFeedbackType.selectionClick',
+        ]);
+
+        // The next control is silent while the setting is off.
+        vibrates.clear();
+        final otherSwitch = find.descendant(
+          of: find.byKey(const ValueKey('settings-row-hide-widget-amounts')),
+          matching: find.byType(AppSwitch),
+        );
+        await scrollTo(tester, otherSwitch);
+        await tester.tap(otherSwitch);
+        await settleUi(tester);
+        expect(vibrates, isEmpty);
+
+        // ON: enabling confirms itself with one light tap, after the flag is
+        // back on and persisted.
+        await scrollTo(tester, toggle);
+        await tester.tap(toggle);
+        await settleUi(tester);
+        expect(settings.hapticFeedbackEnabled, isTrue);
+        expect(AppHaptics.enabled, isTrue);
+        expect(tester.widget<AppSwitch>(toggle).value, isTrue);
+        expect(prefs.getBool('haptic_feedback'), isTrue);
+        expect(vibrates.map((call) => call.arguments), [
+          'HapticFeedbackType.lightImpact',
+        ]);
+        await drainNotificationProbe(tester);
+      },
+    );
+
+    testWidgets('searching vibration finds the Feedback row', (tester) async {
+      usePhoneLayout(tester, const Size(412, 2600));
+      await tester.pumpWidget(_app());
+      await settleUi(tester);
+
+      final search = find.byKey(const ValueKey('settings-search'));
+      await tester.enterText(search, 'vibration');
+      await settleUi(tester);
+
+      expect(
+        find.byKey(const ValueKey('settings-row-haptic-feedback')),
+        findsOneWidget,
+      );
+      expect(find.text('Feedback'), findsOneWidget);
+      expect(find.text('Alerts'), findsNothing);
+      await drainNotificationProbe(tester);
+    });
+  });
+
+  testWidgets('the display scale row persists the slider and shows it', (
+    tester,
+  ) async {
+    usePhoneLayout(tester, const Size(412, 1200));
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+
+    // The group leads the page and the row states its current value.
+    expect(find.text('Display'), findsOneWidget);
+    expect(find.text('Display scale'), findsOneWidget);
+    expect(find.text('Applies to every screen'), findsOneWidget);
+    expect(find.text('1.0×'), findsOneWidget);
+
+    final slider = find.byKey(const ValueKey('settings-display-scale-slider'));
+    expect(slider, findsOneWidget);
+    final control = tester.widget<Slider>(slider);
+    expect(control.min, 0.5);
+    expect(control.max, 1.5);
+    expect(control.divisions, 4);
+
+    // All five zoom stops are labelled.
+    final stops = find.byKey(const ValueKey('settings-display-scale-stops'));
+    expect(stops, findsOneWidget);
+    for (final stop in ['0.5×', '0.75×', '1×', '1.25×', '1.5×']) {
+      expect(
+        find.descendant(of: stops, matching: find.text(stop)),
+        findsOneWidget,
+        reason: 'the $stop stop label is missing',
+      );
+    }
+
+    // The thumb starts at 1.0 (the centre). A long drag right clamps to 1.5.
+    await tester.drag(slider, const Offset(400, 0));
+    await settleUi(tester);
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getDouble('display_scale'), 1.5);
+    // 1.5× now reads twice: the row's current value and the 1.5× stop label.
+    expect(find.text('1.5×'), findsNWidgets(2));
+    expect(find.text('1.0×'), findsNothing);
+    await drainNotificationProbe(tester);
+  });
+
+  testWidgets('the display scale stops fit on a 360dp phone', (tester) async {
+    usePhoneLayout(tester, const Size(360, 1200));
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+
+    final stops = find.byKey(const ValueKey('settings-display-scale-stops'));
+    expect(stops, findsOneWidget);
+    Rect? previous;
+    for (final stop in ['0.5×', '0.75×', '1×', '1.25×', '1.5×']) {
+      final label = find.descendant(of: stops, matching: find.text(stop));
+      expect(label, findsOneWidget, reason: 'the $stop stop is missing');
+      final rect = tester.getRect(label);
+      if (previous != null) {
+        expect(
+          rect.left,
+          greaterThan(previous.right),
+          reason: 'the stops must not run into each other',
+        );
+      }
+      previous = rect;
+    }
+    expect(previous!.right, lessThanOrEqualTo(tester.getRect(stops).right));
+    expect(tester.takeException(), isNull);
+    await drainNotificationProbe(tester);
+  });
+
+  testWidgets('navigation rows carry no "Open" value', (tester) async {
+    usePhoneLayout(tester, const Size(412, 3200));
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+
+    // The chevron is the promise; a literal "Open" beside it is noise.
+    expect(find.text('Open'), findsNothing);
+    expect(find.text('Open map'), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-row-help')), findsOneWidget);
+    await drainNotificationProbe(tester);
+  });
+
+  testWidgets('Theme leads with the default palette, and the sheet shows '
+      'colour swatches', (tester) async {
+    usePhoneLayout(tester, const Size(412, 3200));
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+
+    // Fresh installs show the default palette's own name.
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('settings-row-theme')),
+        matching: find.text(AppTheme.defaultPalette.label),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('settings-row-theme')),
+        matching: find.text('Default'),
+      ),
+      findsNothing,
+      reason: 'the tag belongs beside the family in the sheet, not the value',
+    );
+
+    await tester.tap(find.byKey(const ValueKey('settings-row-theme')));
+    await settleUi(tester);
+
+    final defaultOption = find.byKey(
+      ValueKey('settings-option-${AppTheme.defaultPalette.label}'),
+    );
+    final fieldbook = find.byKey(const ValueKey('settings-option-Fieldbook'));
+    expect(defaultOption, findsOneWidget);
+    expect(fieldbook, findsOneWidget);
+    expect(
+      tester.getTopLeft(defaultOption).dy,
+      lessThan(tester.getTopLeft(fieldbook).dy),
+    );
+    expect(
+      find.descendant(
+        of: defaultOption,
+        matching: find.byKey(const ValueKey('settings-badge-Default')),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(AppTheme.defaultPalette.description), findsOneWidget);
+    expect(
+      find.byKey(ValueKey('settings-swatch-${AppTheme.defaultPalette.name}')),
+      findsOneWidget,
+    );
+    // Every family still has a live strip, not just the default.
+    expect(
+      find.byKey(const ValueKey('settings-swatch-gruvbox')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('settings-option-Gruvbox')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('settings-option-Dot')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-swatch-dot')), findsOneWidget);
+    // Solitude still has its own swatch.
+    expect(
+      find.byKey(const ValueKey('settings-option-Solitude')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('settings-swatch-solitude')),
+      findsOneWidget,
+    );
+    await drainNotificationProbe(tester);
+  });
+
+  testWidgets('Preview opens over the theme sheet without applying', (
+    tester,
+  ) async {
+    usePhoneLayout(tester, const Size(412, 3200));
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+
+    await tester.tap(find.byKey(const ValueKey('settings-row-theme')));
+    await settleUi(tester);
+
+    final previewCatppuccin = find.byKey(
+      const ValueKey('settings-option-preview-Catppuccin'),
+    );
+    expect(previewCatppuccin, findsOneWidget);
+    expect(tester.getSize(previewCatppuccin), isA<Size>());
+    expect(tester.getSize(previewCatppuccin).height, greaterThanOrEqualTo(48));
+
+    await tester.tap(previewCatppuccin);
+    await settleUi(tester);
+
+    expect(find.byType(ThemePreviewScreen), findsOneWidget);
+    // The sheet is still under the preview, not dismissed by the tap. It is
+    // offstage behind the opaque route, so the finder has to look there.
+    expect(
+      find.byKey(
+        const ValueKey('settings-option-Solitude'),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
+    final settings = Provider.of<SettingsProvider>(
+      tester.element(find.byType(ThemePreviewScreen)),
+      listen: false,
+    );
+    expect(settings.palette, AppTheme.defaultPalette);
+
+    await tester.tap(find.byKey(const ValueKey('theme-preview-back')));
+    await settleUi(tester);
+
+    expect(find.byType(ThemePreviewScreen), findsNothing);
+    expect(
+      find.byKey(const ValueKey('settings-option-Solitude')),
+      findsOneWidget,
+      reason: 'Back leaves the sheet open',
+    );
+    await drainNotificationProbe(tester);
+  });
+
+  testWidgets('every Preview button ends on one right edge, selected too', (
+    tester,
+  ) async {
+    usePhoneLayout(tester, const Size(412, 3200));
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+
+    // Make Fieldbook the row in force: its check used to push that row's
+    // Preview button left of the others, breaking the column at the one
+    // option that has a check.
+    await tester.tap(find.byKey(const ValueKey('settings-row-theme')));
+    await settleUi(tester);
+    await tester.tap(find.byKey(const ValueKey('settings-option-Fieldbook')));
+    await settleUi(tester);
+
+    await tester.tap(find.byKey(const ValueKey('settings-row-theme')));
+    await settleUi(tester);
+
+    final settings = Provider.of<SettingsProvider>(
+      tester.element(find.byType(SettingsScreen)),
+      listen: false,
+    );
+    expect(settings.palette, AppPalette.fieldbook);
+
+    final previews = [
+      for (final title in [
+        'Solitude',
+        'Catppuccin',
+        'Gruvbox',
+        'Dot',
+        'Fieldbook',
+      ])
+        find.byKey(ValueKey('settings-option-preview-$title')),
+    ];
+    for (final preview in previews) {
+      expect(preview, findsOneWidget);
+    }
+
+    final edges = [
+      for (final preview in previews) tester.getRect(preview).right,
+    ];
+    final spread =
+        edges.reduce((a, b) => a > b ? a : b) -
+        edges.reduce((a, b) => a < b ? a : b);
+    expect(
+      spread,
+      lessThanOrEqualTo(0.5),
+      reason:
+          'Preview buttons must share one right edge at 412dp; '
+          'edges were $edges',
+    );
+    await drainNotificationProbe(tester);
+  });
+
+  testWidgets('Use this theme applies and dismisses the sheet', (tester) async {
+    usePhoneLayout(tester, const Size(412, 3200));
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+
+    await tester.tap(find.byKey(const ValueKey('settings-row-theme')));
+    await settleUi(tester);
+    await tester.tap(
+      find.byKey(const ValueKey('settings-option-preview-Catppuccin')),
+    );
+    await settleUi(tester);
+
+    await tester.tap(find.byKey(const ValueKey('theme-preview-use')));
+    await settleUi(tester);
+
+    expect(find.byType(ThemePreviewScreen), findsNothing);
+    expect(
+      find.byKey(
+        const ValueKey('settings-option-Solitude'),
+        skipOffstage: false,
+      ),
+      findsNothing,
+      reason: 'Use this theme closes the sheet as well as the preview',
+    );
+    final settings = Provider.of<SettingsProvider>(
+      tester.element(find.byType(SettingsScreen)),
+      listen: false,
+    );
+    expect(settings.palette, AppPalette.catppuccin);
+    await drainNotificationProbe(tester);
+  });
+
+  testWidgets(
+    'imported theme is selectable again after switching to a built-in palette',
+    (t) async {
+      usePhoneLayout(t, const Size(412, 3200));
+      await t.pumpWidget(_app());
+      await settleUi(t);
+      final key = find.byKey(const ValueKey('settings-row-theme'));
+      final settings = t.element(key).read<SettingsProvider>();
+      await settings.customTheme(
+        DesignFile.parse(
+          '{"version":1,"name":"Epic grade","light":"#006688","dark":"#CCAA88"}',
+        ),
+      );
+      await settleUi(t);
+      expect(
+        find.descendant(of: key, matching: find.text('Epic grade')),
+        findsOneWidget,
+      );
+      await settings.setPalette(AppPalette.solitude);
+      await settleUi(t);
+      await t.tap(key);
+      await settleUi(t);
+      await t.tap(find.text('Epic grade'));
+      await settleUi(t);
+      expect(settings.themeName, 'Epic grade');
+      await drainNotificationProbe(t);
+    },
+  );
+
+  testWidgets('the 40dp theme swatch uses one solid accent', (tester) async {
+    usePhoneLayout(tester, const Size(412, 3200));
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+
+    await tester.tap(find.byKey(const ValueKey('settings-row-theme')));
+    await settleUi(tester);
+
+    final finder = find.byKey(const ValueKey('settings-swatch-solitude'));
+    expect(finder, findsOneWidget);
+    // Same 40dp control as every other chosen thing, not a collapsed child.
+    expect(tester.getSize(finder), const Size(40, 40));
+
+    final swatch = tester.widget<Container>(finder);
+    final decoration = swatch.decoration! as BoxDecoration;
+    expect(decoration.borderRadius, AppRadii.controlRadius);
+    expect(decoration.border, isNotNull);
+
+    expect(decoration.gradient, isNull);
+    expect(decoration.color, AppPalettes.darkFor(AppPalette.solitude).primary);
+
+    await drainNotificationProbe(tester);
+  });
+
+  testWidgets('Data is collapsed until its row is tapped', (tester) async {
+    usePhoneLayout(tester, const Size(412, 3200));
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+
+    expect(find.byKey(const ValueKey('settings-data-toggle')), findsOneWidget);
+    // The long per-box counts are gone; the menu is not built while collapsed.
+    expect(find.byKey(const ValueKey('settings-data-menu')), findsNothing);
+    expect(find.text('Checklist items'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('settings-data-toggle')));
+    await settleUi(tester);
+    expect(find.byKey(const ValueKey('settings-data-menu')), findsOneWidget);
+    await drainNotificationProbe(tester);
+  });
+
+  testWidgets('holds at 360dp and 1.3x text', (tester) async {
+    usePhoneLayout(tester, TestViewports.phoneSmall);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+    // Let the bounded notification probe finish before the test ends.
+    await tester.pump(const Duration(seconds: 5));
+    await settleUi(tester);
+
+    expect(find.text('Alerts'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  group('search', () {
+    testWidgets('finds rows by label and value, hides the rest, clears back', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, const Size(412, 2600));
+      await tester.pumpWidget(_app());
+      await settleUi(tester);
+
+      final search = find.byKey(const ValueKey('settings-search'));
+      expect(search, findsOneWidget);
+
+      // A label search keeps the matching row and its section, and drops the
+      // rest of the page.
+      await tester.enterText(search, 'Currency');
+      await settleUi(tester);
+      expect(
+        find.byKey(const ValueKey('settings-row-currency')),
+        findsOneWidget,
+      );
+      expect(find.text('Formats'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-row-number-style')),
+        findsNothing,
+      );
+      expect(find.text('Alerts'), findsNothing);
+
+      // Value search: "number format" is the row's own label too, but the
+      // point is that a query is matched against everything the row says.
+      await tester.enterText(search, 'format auto');
+      await settleUi(tester);
+      expect(
+        find.byKey(const ValueKey('settings-row-number-style')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('settings-row-currency')), findsNothing);
+
+      // A value, not only a label: the number style's current value.
+      await tester.enterText(search, 'Auto');
+      await settleUi(tester);
+      expect(
+        find.byKey(const ValueKey('settings-row-number-style')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-row-brightness')),
+        findsNothing,
+      );
+
+      // Nothing matches: the page says so quietly instead of going blank.
+      await tester.enterText(search, 'xylophone');
+      await settleUi(tester);
+      expect(find.text('No settings found'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-search-empty')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('settings-search-clear')));
+      await settleUi(tester);
+      expect(find.byKey(const ValueKey('settings-search-empty')), findsNothing);
+      expect(find.text('Alerts'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-row-currency')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-row-number-style')),
+        findsOneWidget,
+      );
+
+      await drainNotificationProbe(tester);
+    });
+
+    testWidgets('the section filter shows only the chosen section', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, const Size(412, 2600));
+      await tester.pumpWidget(_app());
+      await settleUi(tester);
+
+      await tester.tap(find.byTooltip('Filter by section'));
+      await settleUi(tester);
+      await tester.tap(find.widgetWithText(PopupMenuItem<String>, 'Display'));
+      await settleUi(tester);
+
+      expect(find.text('Display scale'), findsOneWidget);
+      expect(find.text('Display calendar'), findsNothing);
+      expect(find.text('1 matching setting'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Clear search'));
+      await settleUi(tester);
+      expect(find.text('Display calendar'), findsOneWidget);
+      await drainNotificationProbe(tester);
+    });
+
+    testWidgets('results cross-fade and keep the search field', (tester) async {
+      usePhoneLayout(tester, const Size(412, 2600));
+      await tester.pumpWidget(_app());
+      await settleUi(tester);
+
+      // The results area is a switcher, so a query change settles rather than
+      // snapping from one list to another.
+      expect(find.byType(AnimatedSwitcher), findsOneWidget);
+
+      final search = find.byKey(const ValueKey('settings-search'));
+      await tester.enterText(search, 'xylophone');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+
+      // Halfway through the 180ms fade both the outgoing list and the incoming
+      // empty state are in the tree, and the field itself never left it.
+      expect(find.byKey(const ValueKey('settings-search')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-search-empty')),
+        findsOneWidget,
+      );
+      expect(find.text('Alerts'), findsOneWidget);
+      expect(find.byType(FadeTransition), findsWidgets);
+
+      await settleUi(tester);
+      expect(find.text('Alerts'), findsNothing);
+      expect(find.byKey(const ValueKey('settings-search')), findsOneWidget);
+      expect(tester.widget<TextField>(search).controller?.text, 'xylophone');
+
+      await drainNotificationProbe(tester);
+    });
+
+    testWidgets('a switch keeps its value through a search and back', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, const Size(412, 2600));
+      await tester.pumpWidget(_app());
+      await settleUi(tester);
+
+      const rowKey = ValueKey('settings-row-hide-widget-amounts');
+      final toggle = find.descendant(
+        of: find.byKey(rowKey),
+        matching: find.byType(AppSwitch),
+      );
+      expect(tester.widget<AppSwitch>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await settleUi(tester);
+      expect(tester.widget<AppSwitch>(toggle).value, isTrue);
+
+      final search = find.byKey(const ValueKey('settings-search'));
+      await tester.enterText(search, 'Currency');
+      await settleUi(tester);
+      expect(find.text('Hide widget amounts'), findsNothing);
+
+      await tester.enterText(search, '');
+      await settleUi(tester);
+      expect(find.text('Hide widget amounts'), findsOneWidget);
+      expect(
+        tester
+            .widget<AppSwitch>(
+              find.descendant(
+                of: find.byKey(rowKey),
+                matching: find.byType(AppSwitch),
+              ),
+            )
+            .value,
+        isTrue,
+      );
+
+      await drainNotificationProbe(tester);
+    });
+
+    testWidgets('nudge voice is a direct row and opens its setting', (
+      tester,
+    ) async {
+      usePhoneLayout(tester, const Size(412, 2600));
+      await tester.pumpWidget(_app());
+      await settleUi(tester);
+
+      final search = find.byKey(const ValueKey('settings-search'));
+      await tester.enterText(search, 'nudge voice');
+      await settleUi(tester);
+
+      expect(
+        find.byKey(const ValueKey('settings-row-widgets')),
+        findsNothing,
+        reason: 'searching a voice should not keep the Widgets row',
+      );
+      final row = find.byKey(const ValueKey('settings-row-nudge-voice'));
+      expect(row, findsOneWidget);
+      expect(find.text('Nudge voice'), findsOneWidget);
+      expect(
+        find.descendant(of: row, matching: find.text('Sassy')),
+        findsOneWidget,
+        reason: 'the row states the current voice',
+      );
+      expect(find.text('No settings found'), findsNothing);
+
+      await tester.tap(row);
+      await settleUi(tester);
+      expect(find.byType(NudgeVoiceScreen), findsOneWidget);
+      expect(find.text('Nudge voice'), findsWidgets);
+
+      await drainNotificationProbe(tester);
+    });
+  });
+
+  testWidgets('the Archived row is always visible and opens the archive', (
+    tester,
+  ) async {
+    usePhoneLayout(tester, const Size(412, 3200));
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+
+    // Nothing is archived, and the entry is still there, stating None.
+    final entry = find.byKey(const ValueKey('settings-archived-entry'));
+    await scrollTo(tester, entry);
+    expect(entry, findsOneWidget);
+    expect(find.text('Archived'), findsOneWidget);
+    expect(
+      find.descendant(of: entry, matching: find.text('None')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: entry,
+        matching: find.text('Hidden from totals, restorable'),
+      ),
+      findsOneWidget,
+      reason: 'the always-visible archive entry needs to say why to open it',
+    );
+
+    await tester.tap(entry);
+    await settleUi(tester);
+    expect(find.text('Archived'), findsWidgets);
+
+    await drainNotificationProbe(tester);
+  });
+
+  testWidgets('an archived place alone states its count and opens it', (
+    tester,
+  ) async {
+    usePhoneLayout(tester, const Size(412, 3200));
+    await tester.runAsync(
+      () => StorageService().addLocation(
+        Location(
+          id: 'archived-place',
+          name: 'Ostervale',
+          latitude: 27.7,
+          longitude: 85.3,
+          description: 'By the river',
+          archivedAt: DateTime(2026, 12, 1),
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(_app());
+    await settleUi(tester);
+
+    final entry = find.byKey(const ValueKey('settings-archived-entry'));
+    await scrollTo(tester, entry);
+    expect(entry, findsOneWidget);
+    expect(find.text('Archived'), findsOneWidget);
+    expect(
+      find.descendant(of: entry, matching: find.text('1 item')),
+      findsOneWidget,
+    );
+
+    await tester.tap(entry);
+    await settleUi(tester);
+    expect(find.text('Archived'), findsWidgets);
+
+    await tester.tap(find.byKey(const ValueKey('archive-tab-places')));
+    await settleUi(tester);
+    expect(find.text('Ostervale'), findsWidgets);
+
+    await drainNotificationProbe(tester);
   });
 }

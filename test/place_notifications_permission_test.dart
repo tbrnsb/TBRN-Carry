@@ -15,6 +15,7 @@ import 'package:daily_companion/screens/locations/location_detail_screen.dart';
 import 'package:daily_companion/services/notification_service.dart';
 import 'package:daily_companion/services/storage_service.dart';
 import 'package:daily_companion/theme/app_theme.dart';
+import 'package:daily_companion/widgets/app_switch.dart';
 
 import 'test_viewports.dart';
 import 'visual_smoke_test.dart' show initTestStorage;
@@ -196,7 +197,9 @@ void main() {
 
       final locations = await pumpPlace(tester, place());
       expect(
-        tester.widget<Switch>(find.byType(Switch, skipOffstage: false)).value,
+        tester
+            .widget<AppSwitch>(find.byType(AppSwitch, skipOffstage: false))
+            .value,
         isFalse,
         reason:
             'this test starts from a place that opted out, so ONE tap is '

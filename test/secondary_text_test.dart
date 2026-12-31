@@ -15,8 +15,8 @@ import 'package:daily_companion/widgets/chart_pager.dart';
 /// dark theme at once. Sub-text is body copy, so the floor is body copy's 4.5.
 const double secondaryTextFloor = 4.5;
 
-/// Every theme/brightness spec the code produces. Counted, not trusted: seven
-/// before T1 removed Kanagawa, six now.
+/// Every theme/brightness spec the code produces. Counted, not trusted: nine
+/// families, each dark, plus the eight light forms.
 List<(String, AppPalette, ThemeVariant)> _specs() {
   final specs = <(String, AppPalette, ThemeVariant)>[];
   for (final palette in AppPalette.values) {
@@ -42,11 +42,11 @@ ColorScheme _scheme(AppPalette palette, ThemeVariant variant) =>
 
 void main() {
   group('the token itself', () {
-    test('there are exactly SIX specs', () {
-      // Counted in code. The Stage 10 report said nine; the code produced seven;
-      // after T1 it produces six.
-      expect(_specs(), hasLength(6));
-      expect(AppPalette.values, hasLength(4));
+    test('there are exactly NINETEEN specs', () {
+      // Counted in code: ten dark specs plus the nine light forms that
+      // exist. Gruvbox is dark-only; every other family ships both.
+      expect(_specs(), hasLength(19));
+      expect(AppPalette.values, hasLength(10));
     });
 
     test('secondary text clears 4.5:1 on every surface it lands on', () {
@@ -91,12 +91,12 @@ void main() {
     });
 
     test('every spec that FAILED now differs from its old source', () {
-      // Scoped to the specs that were actually below the floor. TBRN light's
-      // source measured 6.14 and is deliberately returned untouched -- an
-      // adjusted-but-passing token would be changing an approved palette for no
-      // reason -- so asserting "differs" there would be asserting the bug.
+      // Scoped to the specs that were actually below the floor. A light mode
+      // whose secondary already clears everywhere is deliberately returned
+      // untouched -- an adjusted-but-passing token would be changing an
+      // approved palette for no reason -- so asserting "differs" there would be
+      // asserting the bug.
       const failed = {
-        (AppPalette.tbrn, ThemeVariant.dark),
         (AppPalette.solitude, ThemeVariant.dark),
         (AppPalette.gruvbox, ThemeVariant.dark),
         (AppPalette.catppuccin, ThemeVariant.dark),
@@ -116,22 +116,22 @@ void main() {
           reason: '$name: sub-text is still painted with the old source token',
         );
       }
-      expect(checked, 5, reason: 'expected five specs to have needed fixing');
+      expect(checked, 4, reason: 'expected four specs to have needed fixing');
     });
 
     test('a light mode that already passed is left alone', () {
-      // TBRN light measured 6.14 before this change, and an unadjusted token is
-      // still 6.14. Moving a passing colour would be changing an approved palette
-      // for no reason.
+      // Solitude light's secondary measured 6.28:1 on the page and clears the
+      // floor everywhere, so it is returned untouched. Catppuccin Latte is the
+      // light mode that did fail, and it is covered by the set above.
+      final scheme = _scheme(AppPalette.solitude, ThemeVariant.light);
+      expect(scheme.onSurfaceVariant, AppPalettes.solitudeLight.secondary);
       expect(
-        _ratio(
-          AppTheme.forVariant(
-            AppPalette.tbrn,
-            ThemeVariant.light,
-          ).colorScheme.onSurfaceVariant,
-          AppPalettes.tbrnLight.surfaceLow,
-        ),
-        closeTo(6.14, 0.05),
+        _ratio(scheme.onSurfaceVariant, AppPalettes.solitudeLight.surfaceLow),
+        closeTo(6.62, 0.05),
+      );
+      expect(
+        _ratio(scheme.onSurfaceVariant, AppPalettes.solitudeLight.surfaceLow),
+        greaterThanOrEqualTo(secondaryTextFloor),
       );
     });
   });
@@ -250,9 +250,10 @@ void main() {
     test('the faintest ramp step is still distinct from the empty cell', () {
       for (final (name, palette, variant) in _specs()) {
         final scheme = _scheme(palette, variant);
-        final faintest = AppChartColors.spendRamp(scheme).first;
+        final card = AppSurfaces.specFor(AppSurfaceTier.raised, scheme).color;
+        final faintest = AppChartColors.spendRamp(scheme, on: card).first;
         expect(
-          _ratio(faintest, AppChartColors.heatmapEmpty(scheme)),
+          _ratio(faintest, AppChartColors.heatmapEmpty(scheme, on: card)),
           greaterThan(1.3),
           reason:
               '$name: the faintest spend step has faded into the empty cell',
@@ -270,14 +271,16 @@ void main() {
 Color _dotColour(WidgetTester tester, Finder key) {
   // The key is on the InkWell (the tap target) and the painted pip is no longer
   // its DESCENDANT: the touch area is a sibling of the pip rather than its
-  // parent, so that the 44dp target can overflow a row that stays 24 tall. So
-  // search the dot's own slot for the painted box.
-  final finder = find.descendant(
-    of: find.ancestor(of: key, matching: find.byType(SizedBox)).first,
-    matching: find.byType(AnimatedContainer),
-  );
-  final container = tester.widget<AnimatedContainer>(finder.first);
-  final decoration = container.decoration as BoxDecoration;
+  // parent, so that the target can overflow a row that stays 24 tall. Search
+  // the dot's own slot for the painted box. The design-final pip is a plain
+  // Container; older pagers use an AnimatedContainer, and both paint through a
+  // DecoratedBox, so that is the one shape both share.
+  final slot = find.ancestor(of: key, matching: find.byType(SizedBox)).first;
+  final painted = find
+      .descendant(of: slot, matching: find.byType(DecoratedBox))
+      .first;
+  final decoration =
+      tester.widget<DecoratedBox>(painted).decoration as BoxDecoration;
   final raw = decoration.color!;
   // Composited against the card the pager sits on, which is what the eye sees.
   return Color.alphaBlend(raw, _lastCardBackdrop);
