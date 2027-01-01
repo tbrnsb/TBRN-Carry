@@ -1,0 +1,1520 @@
+  ================================================================
+                        T B R N   C A R R Y
+                        THE LONGEST RECEIPT
+                  From day one  /  Archive copy 02
+  ----------------------------------------------------------------
+  First source record ................................ 27 Sep 2026
+  Public launch as Carry ............................. 01 Jan 2027
+  APK files located ........................................... 88
+  Further APKs identified by checksum .......................... 9
+  ----------------------------------------------------------------
+  DISTINCT APKs                                                 97
+  RELEASES YOU COULD DOWNLOAD PUBLICLY                           4
+  ================================================================
+
+27 September 2026 – 1 January 2027     ·     The Android record through v2.0.0
+
+If you found this file, try 24 November. There are two different APKs eight
+minutes apart. The second one changes a notification icon.
+
+Four versions reached the public release page. The surviving Android files tell
+a longer story. There are 88 APK files in the archive and nine more known by
+checksum. One of the experiments reached version 3.1 before version 2 went live.
+
+01   /   The four public releases
+=================================
+
+2026-10-02 18:53 NPT   v1.0.0    P01    59,140,870 bytes
+  TBRN-Companion.apk
+  https://github.com/tbrnsb/TBRN-Carry/releases/tag/v1.0.0
+
+2026-10-05 00:13 NPT   v1.1.0    P02    59,190,110 bytes
+  TBRN-Companion-v1.1.0.apk
+  https://github.com/tbrnsb/TBRN-Carry/releases/tag/v1.1.0
+
+2026-10-16 10:19 NPT   v1.2.0    P03    60,714,766 bytes
+  TBRN-Companion-v1.2.0.apk
+  https://github.com/tbrnsb/TBRN-Carry/releases/tag/v1.2.0
+
+2027-01-01 00:43 NPT   v2.0.0    P87    48,172,325 bytes
+  TBRN-Carry-v2.0.0-arm64.apk
+  https://github.com/tbrnsb/TBRN-Carry/releases/tag/v2.0.0
+
+Times use Nepal time (UTC+05:45), rounded down to the minute. GitHub dates
+v1.1.0 to 4 October and v2.0.0 to 31 December in UTC. Both were already on the
+next day in Nepal. The v2.0.0 download identifies itself on Android as 2.0.4,
+build 4019.
+
+The next section is the diary. Section 03 covers repeat builds and automation.
+Section 04 is the full SHA-256 index. Search for a date, a build code such as
+4015, or a file number such as P87.
+
+02   /   The diary
+==================
+
+P means a surviving APK. Each entry gives its earliest retained record apart
+from later copies, its Android version and code, mode, architecture, app
+identity, exact size and one filename. Saved means a file timestamp. Archive
+means a source archive entry. Staged and published refer to release records.
+None of those times necessarily tells you when compilation finished.
+
+R means a report identified another APK by checksum. Any date or time shown for
+R refers to a report or the change that recorded it. Only their reports survive
+in this collection. Where an older report and an available file differ in size
+or architecture, the file takes precedence.
+
+Universal means ARMv7, ARM64 and x86-64. Main means com.tbrnsb.daily_companion.
+The other names are suffixes added for side-by-side installations. Debug means
+Android marks the package as debuggable. Release means that flag is off. A
+release-mode APK can still carry a test signature.
+
+The daily entries describe work across several branches. A day can include a
+change made after an APK was saved, a trial later dropped or a source version
+with no surviving installer. Labels give the context of each build where known.
+They do not establish the exact code inside every file.
+
+2026-09-27   /   Before the backpack
+----------------------------------------------------------------------------
+The first surviving Flutter snapshot says 0.1.0+1. Transactions, journeys,
+places and packing lists already share one project. There is local storage and
+notification code. The archive starts here.
+
+
+2026-09-29   /   A checkpoint before the first big run
+----------------------------------------------------------------------------
+A checkpoint preserved the early app. No dated APK survives from this day.
+
+
+2026-09-30   /   Spend gets a new name
+----------------------------------------------------------------------------
+“Spend” became “Transactions” once money could come in as well as go out. The
+ledger moved ahead of Places. Tapping a month could narrow it to a single day.
+Daily and cumulative charts answered different questions about the same balance.
+
+Added cash and online payments, a currency setting, nine category choices, CSV
+export, a data reset and sample records. Removed repeated category choices, a
+second checklist button and the awkward wrap on the sample-data button.
+
+Journeys gained a day sheet and packing editor. A trip got one packing list. A
+solo traveller could invite others later, record who paid and work out transfers
+to settle up. Two views of a trip had to agree on the total.
+
+Places gained an icon chooser and map-link import. Current location started
+working again. The app got an adaptive backpack icon and the TBRN name. Settings
+moved behind a gear. Text, spacing, motion, light surfaces and the month heading
+got their first phone-sized pass.
+
+The month heading overflowed by 29 logical pixels on a narrow screen. The test
+finally put both arrows and the month name together at a width of 360.
+Pasting a comma-separated packing list now ignored repeated items, even when
+the capitalisation differed.
+
+The light theme had an unusual problem. Cards, menus, sheets and the page
+underneath them could all resolve to the same colour. Fixing the shared surface
+colours restored the boundaries in all of those places. The dark theme needed
+the same repair.
+
+
+2026-10-01   /   A way back from Delete
+----------------------------------------------------------------------------
+Added a spending heatmap, swipeable charts and search by words, category or
+amount range. Filters could work together within the chosen month. Chart pages
+had to fit their content, and the calendar had to reach older dates.
+
+Added weekly, monthly and yearly limits for trips and categories. Spending paid
+by somebody else stopped inflating the personal ledger. Trashed entries left the
+calculations until restored.
+
+CSV could come back in through a preview that added rows without replacing the
+ledger. Themes gained variants, remembered their names and coloured the dock.
+Removed duplicate add controls.
+
+Someone reached September 2046 by holding the next-month arrow. With no upper
+bound, every tap could generate another perfectly empty month. The arrow learned
+where to stop. Future dates later returned for a different purpose, planning
+bills and journeys.
+
+A weekly Food limit used to overwrite the monthly one. Giving each period a
+separate place to save its value let both limits survive. Older limits became
+monthly limits. Another fix made a search for a visible category name find a
+transaction even when its description was empty.
+
+
+2026-10-02   /   The first public download
+----------------------------------------------------------------------------
+The release let a group name a payer, divide a cost and work out who should
+repay whom. It also included custom categories, destination-based packing
+suggestions, local Hive storage and CSV export. There was no sign-up step.
+
+TBRN became TBRN Companion. The Android package settled on
+com.tbrnsb.daily_companion. Version 1.0.0 used build code 1. Added the MIT
+licence, removed the demo-data action and disabled automatic Android cloud
+backup. Fixed journey days spilling into the wrong month and made past days
+selectable.
+
+A parallel device pass fixed a blank running balance, a missing heatmap gutter,
+plots crossing their headings and controls obscured by the floating button. It
+tried a swipeable category breakdown, nine currencies, four number formats,
+category icons that survived a restart and an “All categories” budget choice.
+These edits followed separate paths through the source.
+
+A second phone walkthrough found six problems after the tests had passed. One
+category icon looked right in the picker but vanished in ledger rows that only
+knew its ID. The follow-up checked what happened after saving and loading the
+category.
+
+P01  18:45 archive   Public debut, TBRN Companion
+     1.0.0+1   release   universal   main   59,140,870 bytes
+     TBRN-Companion.apk
+
+
+2026-10-04   /   A pin for a purchase
+----------------------------------------------------------------------------
+The release notes counted twenty themes in four families. A purchase within a
+saved radius could ask “Are you at this place?” Four nearby transactions could
+suggest saving a new place. A place could show its history and a transaction
+could lead back to the pin. Fixed names containing an ampersand, a missing
+weekday row, filtered-out place prompts, unselectable income categories and
+search getting stuck after no matches.
+
+Prepared 1.1.0+2. Added location to transactions, repaired opening saved places
+in external maps on Android 11 and later, tuned category contrast against each
+surface and made the heatmap searchable. Tightened how the search screen handles
+its results.
+
+
+2026-10-05   /   A filename you could trust
+----------------------------------------------------------------------------
+Version 1.1.0 went live just after midnight in Nepal. The download carried the
+version in its filename. The release record predates the surviving file upload
+by about half an hour.
+
+A separate visual trial went through fourteen stages. Inter, number sizes,
+status colours, pager dots, transaction rows, two empty states and theme
+previews all had a turn. One doughnut chart reduced nine categories to six
+visible arcs while keeping all nine legend entries. Journey, Pack and Places
+tried simpler lists.
+
+The Android package step failed during asset compression. Some design checks ran
+without it. By the final stage it had succeeded again. The comparison set
+contained 396 screen renders and six extra theme-picker captures.
+
+P02  00:11 archive   Public map and location update
+     1.1.0+2   release   universal   main   59,190,110 bytes
+     TBRN-Companion-v1.1.0.apk
+
+
+2026-10-06   /   The cost of taking screenshots
+----------------------------------------------------------------------------
+Limited the memory used when capturing many screens and tightened the cache
+check. This was a change to the tools used to inspect the app.
+
+
+2026-10-14   /   Packing for the return trip
+----------------------------------------------------------------------------
+An ongoing trip could show elapsed time before it ended. You could correct its
+start, give a travel expense a destination and use the same category name on the
+income and expense sides.
+
+The source passed through 1.1.1+3. Removed packing suggestions and moved
+personal checklists up. Typing items into a journey made a real checklist.
+“Heading home?” could bring that list back before ending a trip. Added solo
+creation, per-place arrival alerts and corrections to stops.
+
+An expense stopped offering income categories. Renaming a category now reached
+existing transactions. The colour picker avoided used colours. Saving an expense
+stopped waiting for a GPS fix. Four palettes got an actual distinction between a
+card and its page.
+
+
+2026-10-15   /   Ask at the point of use
+----------------------------------------------------------------------------
+The 1.2.0+4 preparation handled the Android 13 notification prompt when enabling
+alerts. An unanswered permission request and a deliberate refusal became
+separate states. Confirmation and compilation fixes followed.
+
+
+2026-10-16   /   The last public Companion
+----------------------------------------------------------------------------
+Typing a journey endpoint filtered saved places. Locate could fill either field.
+Saving a packing list as a preset kept the original tied to the trip. Applying a
+preset skipped items already on the list. A trip reminder that had used UTC and
+repeated daily became a one-time local alert. A time already past rolled to
+tomorrow.
+
+1.2.0+5 brought packing presets, reminders and a consistency pass to the public
+app. Release notes and links followed the download. Someone who stayed on this
+version would skip November’s entire run of design builds.
+
+P03  09:56 staged   Public reminders and presets update
+     1.2.0+5   release   universal   main   60,714,766 bytes
+     TBRN-Companion-v1.2.0.apk
+
+
+2026-10-24   /   Planning 1.3
+----------------------------------------------------------------------------
+A written plan set out the next round of work. The surviving record documents
+planning and verification only.
+
+
+2026-10-26   /   “I saved it. Where did it go?”
+----------------------------------------------------------------------------
+Backdating an entry could put it outside the visible filters. The app began
+telling you where it went. Swipe navigation stopped crashing when a list lost
+its last page. Places started using kilometres for longer distances and paying
+attention to location age, accuracy and movement.
+
+
+2026-10-29   /   A missing deposit
+----------------------------------------------------------------------------
+A regression test captured a deposit that should have appeared in the online
+balance. The correction followed the next day.
+
+
+2026-10-30   /   Cash, online and the awkward third bucket
+----------------------------------------------------------------------------
+Income gained the same payment picker as expenses. The detail screen showed how
+the money arrived. Balances separated cash, online and unspecified so older
+entries kept their place.
+
+Moved the hidden-save explanation above the save message and showed it once.
+Rounded distances before choosing their unit. Fixed a race when the location
+watch started and kept the age of a fix current.
+
+
+2026-10-31   /   The last little button in October
+----------------------------------------------------------------------------
+Added a calculator and time shortcuts. The ledger kept the full hour on entries.
+
+
+2026-11-01   /   What happened between departure and arrival?
+----------------------------------------------------------------------------
+Stops became individual legs with a log and totals. You could record a past
+journey and distinguish planned and actual end times. Packing and journey photos
+gained app-owned files.
+
+
+2026-11-02   /   Half a journey is a draft
+----------------------------------------------------------------------------
+A full-screen journey editor saved unfinished work. Journey status guided the
+list. Tapping a category opened the transactions behind it.
+
+
+2026-11-03   /   A target for saving
+----------------------------------------------------------------------------
+Added net savings targets by day, month and year. A target compared money in
+with money out. Actually setting cash aside came later.
+
+
+2026-11-04   /   The app leaves the app
+----------------------------------------------------------------------------
+The first Money and Journey launcher widgets appeared. The OpenStreetMap view
+was optional and initially switched off. Categories followed the palette and the
+heatmap measured its own space.
+
+The source moved through 1.3.0+6 and +7. Added an all-time balance, search
+sorting and full JSON backups. Restoring a custom category refreshed the list.
+Corrected split amounts, chart scaling and map links to trips. A debug file
+saved that morning still carried 1.2.0+5.
+
+P04  01:07 saved   Early November debug copy with the October version
+     1.2.0+5   debug   universal   main   168,985,240 bytes
+     app-debug.apk
+
+
+2026-11-05   /   Two names for build 8
+----------------------------------------------------------------------------
+The source recorded both 1.3.1+8 and 1.3.0+8. The widget styling tried a
+Nothing/CMF direction. Changes clarified which dates a total covered, added
+detail actions and made Clear reset the text as well as the filter chips.
+
+
+2026-11-15   /   Small numbers matter
+----------------------------------------------------------------------------
+Notification identifiers were constrained to the supported 32-bit range. The map
+got another usability pass.
+
+
+2026-11-16   /   The line starts following the traveller
+----------------------------------------------------------------------------
+1.3.0+9 added recorded paths, automatic stops, return legs and daily reminders.
+A saved place’s alert used its own radius. The live widget gained duration and
+stops. Settings gained landmarks, the journey editor gained a route preview, and
+a widget gallery, Nudge and Help manual appeared.
+
+
+2026-11-19   /   A second icon on the phone
+----------------------------------------------------------------------------
+The first design package could sit beside the everyday app. It began a run of
+thirteen surviving APKs with the same 1.3.0+9 version and three separate
+experimental app identities.
+
+P05  13:49 saved   Design 1, separate installation
+     1.3.0+9   release   universal   design   66,745,141 bytes
+     design-tbrn-companion.apk
+
+
+2026-11-20   /   Two more tries
+----------------------------------------------------------------------------
+Design 2 arrived before breakfast. Design 3 followed that afternoon. Each had
+its own installation identity. The third design became the test bed for the next
+several weeks.
+
+P06  01:58 saved   Design 2, separate installation
+     1.3.0+9   release   universal   design2   66,843,453 bytes
+     design2-tbrn-companion.apk
+
+P07  15:25 archive   First surviving Design 3
+     1.3.0+9   release   universal   design3   67,039,993 bytes
+     design3-tbrn-comapnion.apk
+
+
+2026-11-23   /   Design 3, list four
+----------------------------------------------------------------------------
+Revisited the map, category controls, packing and the way routes were drawn. The
+filename and Android version stayed put while the file itself changed.
+
+P08  22:16 archive   Design 3, list four
+     1.3.0+9   release   universal   design3   67,122,049 bytes
+     design3-tbrn-comapnion.apk
+
+
+2026-11-24   /   Four APKs, two notification icons
+----------------------------------------------------------------------------
+The fifth list covered summaries, places, packs, grouping nearby map items and
+1.3x text. The sixth covered row spacing, paging, Overview, repeated content and
+colours.
+
+The last two packages are eight minutes apart. First came monochrome
+notification icons. Then the journey notification got another icon of its own.
+
+The two APKs at the end of the day were 67,123,501 and 67,123,545 bytes. A
+change to the journey icon added 44 bytes to the package. Even the misspelling
+in the test filename stayed the same.
+
+P09  04:42 archive   Design 3, list five
+     1.3.0+9   release   universal   design3   67,122,297 bytes
+     design3-tbrn-comapnion.apk
+
+P10  11:26 archive   Design 3, list six
+     1.3.0+9   release   universal   design3   67,122,385 bytes
+     design3-tbrn-comapnion.apk
+
+P11  14:47 archive   Monochrome notifications
+     1.3.0+9   release   universal   design3   67,123,501 bytes
+     design3-tbrn-comapnion.apk
+
+P12  14:55 archive   Journey notification icon revision
+     1.3.0+9   release   universal   design3   67,123,545 bytes
+     design3-tbrn-comapnion.apk
+
+
+2026-11-29   /   Two decimal places
+----------------------------------------------------------------------------
+Widgets kept both decimal digits. Arrival times used local time. Another ledger
+pass followed the verification run.
+
+P13  21:43 saved   Local arrival time and two-decimal widget round
+     1.3.0+9   release   universal   design3   67,123,389 bytes
+     design3-tbrn-comapnion.apk
+
+
+2026-11-30   /   One journey, one total
+----------------------------------------------------------------------------
+Gave the journey summary, detail and log one spending figure and date range.
+Completed trips became available when recording a late expense. Improved
+shared-trip settlement and guarded against conflicting journey starts.
+
+Changed upcoming trips and packing rows. Bounded stop arrivals against
+neighbouring stops, refreshed details after edits and kept sharing reachable.
+Revised Trash and chart controls. Both transaction charts moved into one tabbed
+area. The all-trips statistics sheet counted completed journeys only.
+
+The ninth round also left a set of 19 screen captures and a record of 2,067
+tests passing. The APKs moved out of the source tree. That helps explain why
+later test versions turn up in saved files rather than in the code history.
+
+P14  07:19 saved   Design 3, first journey and spending pass
+     1.3.0+9   release   universal   design3   67,256,177 bytes
+     design3-phase4-tbrn-companion.apk
+
+P15  14:32 saved   Design 3, ninth fix list
+     1.3.0+9   release   universal   design3   67,354,397 bytes
+     tbrn-design3-fixes9-20261130.apk
+
+P16  19:08 saved   Results C, chart tabs and completed-trip statistics
+     1.3.0+9   release   universal   design3   67,354,397 bytes
+     tbrn-design3-results-c-20261130.apk
+
+
+2026-12-03   /   A repeat that really was a repeat
+----------------------------------------------------------------------------
+At 19:28 the Results C rebuild produced the same bytes as the November 30 file.
+It keeps the same entry below. At 20:43 the desktop fixes produced a different
+APK. These changes simplified chart controls, centred the transaction direction
+choices and gave dark place previews the correct map tone.
+
+Tests crossed into a new month. Date-sensitive expectations had to move with it.
+The proposed release still carried the 1.3.0 name.
+
+P17  20:43 saved   Results D, desktop charts, controls and map previews
+     1.3.0+9   release   universal   design3   67,354,397 bytes
+     tbrn-design3-desktop-fixes-20261203.apk
+
+
+2026-12-04   /   1.3 becomes 2.0 on paper
+----------------------------------------------------------------------------
+The chart legend could list every category without a second scroll. Release
+preparation switched to 2.0.0+10, removed personal place names from examples and
+documented reading 1.2 records and older backups. Two successive APK checksums
+survive in the release notes. The first also had an Android App Bundle, a
+different file format.
+
+R01  report 09:53   First 2.0.0 signed APK listed alongside an app bundle
+
+R02  report 19:24   Revised 2.0.0 signed APK in the installation notes
+
+
+2026-12-05   /   An early file called v2.0.0
+----------------------------------------------------------------------------
+A third 2.0 candidate survives on disk. It predates the public release by nearly
+four weeks. The Dot monochrome theme appeared. Journey tests stopped depending
+on the clock.
+
+P18  00:46 saved   Early Companion 2.0 signed candidate
+     2.0.0+10   release   universal   main   67,371,405 bytes
+     TBRN-Companion-v2.0.0.apk
+
+
+2026-12-06   /   The tutorial catches a missed tap
+----------------------------------------------------------------------------
+Practice used a separate store. Money, Journey and Pack missions ran on the real
+controls with practice alerts muted. Help could restart a chapter. The first-run
+invitation and spotlight needed another pass after testing on an emulator.
+
+Repaired route transitions, focus and endings. Forwarded a touch to the
+highlighted control and retried a missed touch at its centre. Rotation
+recalculated the target and a dismissed sheet could rewind a step. Added Around
+the app. Retired the TBRN theme family and moved its users to Solitude.
+
+In the first emulator run, Skip worked. Start tour ignored a finger, yet
+pressing Tab twice and then Enter could begin it. A mission opened from Help
+also offered a Next button that led nowhere. Going back from the third Money
+step left a hole in the overlay exactly where the previous chooser had been.
+
+P19  07:37 saved   First surviving practice-tour package
+     2.0.0+10   debug   universal   main   198,213,458 bytes
+     TBRN-Design-3-tutorial-debug.apk
+
+R03  report 17:16   Design 3 debug 2.0.0+10, first emulator tour check
+
+R04  report 20:05   Design 3 debug 2.0.0+10, repaired spotlight and route handling
+
+
+2026-12-07   /   The route becomes the form
+----------------------------------------------------------------------------
+New journey got a dotted route rail and a way to swap endpoints. New pack, the
+date filter and heatmap tabs were redrawn. The heatmap filled its page. Places
+showed their own ledger entries. Nudge gained an activity strip. Fixed stale
+packing links, permanently deleted records resurfacing and oversized thumbnail
+decoding.
+
+P20  01:59 saved   Design 3 tutorial, place ledger and widget polish
+     2.0.0+10   debug   universal   design3   198,360,793 bytes
+     TBRN-Design-3-tutorial-design3-debug.apk
+
+R05  report 07:07   Design 3 debug, revised journey and pack forms
+
+
+2026-12-08   /   Two kinds of “Other”
+----------------------------------------------------------------------------
+Design 3 reached Transactions, Overview, Pack, Settings, place details and the
+map. A place could have Rs. 500 under Other expenses and Rs. 700 under Other
+income. Grouping only by name had turned these into one Rs. 1,200 row. The fix
+kept the directions separate.
+
+Adjusted Spent and Income colours, map-sheet expansion and large-text rows.
+Brought graphs into one pager and reorganised the trip list. Nudge got voice and
+mood controls. Overview and Graphs joined the Money and Journey widgets.
+
+There was a specific reason to test the place ledger with text enlarged to 160%.
+Its count could wrap and push the date out of line. The map sheet also got a
+measured expansion height so touching a cluster and dragging the sheet could
+open it to the same point.
+
+R06  report 03:40   Design 3 debug 2.0.0+10, first full interface port
+
+R07  report 10:40   Design 3 debug 2.0.0+10, corrected place totals and layout
+
+
+2026-12-09   /   Five widgets, two sizes of download
+----------------------------------------------------------------------------
+Added five presets in Settings, graph swiping, accessibility labels and theme
+fonts. A revised ARM64 APK and a three-architecture APK followed the debug
+build. The same source version produced codes 2010 and 10 because the split
+packages used architecture offsets.
+
+The revised formatter grouped rupees as 12,34,567.89. Other currencies could use
+groups of three, and a negative sign belonged in front of the whole amount. The
+Android widget needed its own version of the same rule.
+
+P21  01:36 saved   Design 3 with all five widget providers
+     2.0.0+10   debug   universal   design3   171,539,816 bytes
+     TBRN-Design-3-design-final-debug.apk
+
+P22  06:53 saved   Revised Companion, screen and widget pass
+     2.0.0+2010   release   ARM64   main   25,127,307 bytes
+     TBRN-Companion-v2.0.0-revised-arm64.apk
+
+P23  06:53 saved   Revised Companion, screen and widget pass
+     2.0.0+10   release   universal   main   68,947,901 bytes
+     TBRN-Companion-v2.0.0-revised-universal.apk
+
+
+2026-12-10   /   Icons, then Generic, then “final”
+----------------------------------------------------------------------------
+Launcher icons began following themes. Appearance became available after the
+tour. Generic arrived alongside widget fixes and a preview. Nine palettes, the
+Generic and Gruvbox defaults and an expanded tour followed.
+
+Three download variants were kept together for several passes. Two ARM64 files
+served different signing histories. A larger file included all three
+architectures. The word “final” survived more edits than the software did.
+
+All five widget previews could break because Android refused two ordinary layout
+elements in launcher widgets. The fix replaced those elements across 26 layouts.
+An Android 15 emulator then showed all five previews and accepted a Money
+widget. That also unblocked the tour.
+
+The launcher mark sat 30 pixels too low on a 512-pixel canvas. Its colour and
+monochrome versions were centred together. A theme change could update the
+interface immediately and let the launcher icon catch up on the next pause,
+avoiding a reload in the middle of a task.
+
+P24  00:27 saved   Launcher icons and post-tour appearance
+     2.0.0+2010   release   ARM64   main   25,303,149 bytes
+     TBRN-Companion-v2.0.0-icons-arm64.apk
+
+P25  00:27 saved   Launcher icons and post-tour appearance
+     2.0.0+10   release   universal   main   69,320,351 bytes
+     TBRN-Companion-v2.0.0-icons-universal.apk
+
+P26  12:02 saved   Generic and theme previews
+     2.0.0+2010   release   ARM64   main   25,302,693 bytes
+     TBRN-Companion-v2.0.0-generic-arm64.apk
+
+P27  12:02 saved   Generic and theme previews
+     2.0.0+10   release   universal   main   69,369,047 bytes
+     TBRN-Companion-v2.0.0-generic-universal.apk
+
+P28  15:04 archive   First “final” set, installation variants · test key variant
+     2.0.0+2010   release   ARM64   main   25,415,328 bytes
+     TBRN-Companion-v2.0.0-debugkey-arm64.apk
+
+P29  15:04 archive   First “final” set, installation variants
+     2.0.0+2010   release   ARM64   main   25,302,693 bytes
+     TBRN-Companion-v2.0.0-final-arm64.apk
+
+P30  15:04 archive   First “final” set, installation variants
+     2.0.0+10   release   universal   main   69,369,047 bytes
+     TBRN-Companion-v2.0.0-final-universal.apk
+
+P31  20:12 archive   Nine palettes and tour revision · test key variant
+     2.0.0+2010   release   ARM64   main   25,675,010 bytes
+     TBRN-Companion-v2.0.0-debugkey-arm64.apk
+
+P32  20:12 archive   Nine palettes and tour revision
+     2.0.0+2010   release   ARM64   main   25,555,539 bytes
+     TBRN-Companion-v2.0.0-final-arm64.apk
+
+P33  20:12 archive   Nine palettes and tour revision
+     2.0.0+10   release   universal   main   69,654,661 bytes
+     TBRN-Companion-v2.0.0-final-universal.apk
+
+
+2026-12-11   /   Eleven minutes for the graph dots
+----------------------------------------------------------------------------
+The 01:19 group changed the widget cards, preview colours and motion. At 01:30
+another set reserved space for the graph’s page dots. Around 02:18 the live
+journey card brought back the older icon and added a day clock.
+
+Separate ARMv7 and x86-64 packages show how code 10 became 1010 and 4010. A
+later audit covered restores, trips, currency, first use and widgets.
+
+The journey notification’s clock could grow from 01:10 to 12d 06:30. Tapping the
+card reopened the trip. The expanded text refreshed every 30 seconds and ending
+the journey cancelled the card.
+
+A restore used to clear live data before discovering an invalid record. Restore
+began checking records and staging photos first. A rollback journal could return
+to the previous records and preferences after an interruption. Clearing all
+records also removed photos owned by the app.
+
+One draft could announce “Journey started!” and still land back in Drafts. An
+automatic save during the location prompt had written an older version over the
+started trip. The fix guarded that conversion and also handled a save finishing
+after a draft was discarded.
+
+The old arithmetic could put Rs. 1,000 and USD 10 together and show 1,010.
+Entries gained a currency code and an amount in whole minor units. The migration
+used the existing symbol when possible. CSV duplicate checks and trip repayments
+also learned to distinguish currencies.
+
+A trip could say “Everyone is even” with a missing payer. Those entries began
+asking for a payer first. Repayments already recorded stayed in the calculation
+as new costs arrived. “Suggested payments” replaced a promise that the list
+always used the fewest transfers.
+
+P34  01:19 archive   Widget cards, colour previews and motion · test key variant
+     2.0.0+2010   release   ARM64   main   25,835,933 bytes
+     TBRN-Companion-v2.0.0-debugkey-arm64.apk
+
+P35  01:19 archive   Widget cards, colour previews and motion
+     2.0.0+2010   release   ARM64   main   25,716,042 bytes
+     TBRN-Companion-v2.0.0-final-arm64.apk
+
+P36  01:19 archive   Widget cards, colour previews and motion
+     2.0.0+10   release   universal   main   69,929,856 bytes
+     TBRN-Companion-v2.0.0-final-universal.apk
+
+P37  01:30 archive   Graph pager indicator spacing · test key variant
+     2.0.0+2010   release   ARM64   main   25,835,933 bytes
+     TBRN-Companion-v2.0.0-debugkey-arm64.apk
+
+P38  01:30 archive   Graph pager indicator spacing
+     2.0.0+2010   release   ARM64   main   25,716,042 bytes
+     TBRN-Companion-v2.0.0-final-arm64.apk
+
+P39  01:30 archive   Graph pager indicator spacing
+     2.0.0+10   release   universal   main   69,929,856 bytes
+     TBRN-Companion-v2.0.0-final-universal.apk
+
+P40  02:18 saved   Live journey card, icon and clock
+     2.0.0+2010   release   ARM64   main   25,786,546 bytes
+     TBRN-Companion-v2.0.0-final-arm64.apk
+
+P41  02:18 saved   Live journey card, icon and clock
+     2.0.0+10   release   universal   main   70,000,360 bytes
+     TBRN-Companion-v2.0.0-final-universal.apk
+
+P42  02:18 saved   Live journey card, icon and clock
+     2.0.0+1010   release   ARMv7   main   23,604,766 bytes
+     app-armeabi-v7a-release.apk
+
+P43  02:18 saved   Live journey card, icon and clock
+     2.0.0+4010   release   x86-64   main   27,335,806 bytes
+     app-x86_64-release.apk
+
+P44  02:20 archive   Live journey card, icon and clock · test key variant
+     2.0.0+2010   release   ARM64   main   25,905,621 bytes
+     TBRN-Companion-v2.0.0-debugkey-arm64.apk
+
+
+2026-12-12   /   Sixteen rectangles
+----------------------------------------------------------------------------
+The gallery and Android launcher layouts covered the 16 footprints from 1×1 to
+4×4. One build ran out of memory. A single worker got the widget evidence run
+and a normal package through. The tour stopped looping on Widgets and could
+replay the full Help path.
+
+Journeys gained start reminders, stop details, coordinates, leg durations,
+comparison and multi-day spans. The map left gaps where evidence was missing.
+Packing gained nested groups, drag ordering, merging and persistent edits.
+Original photos survived cropping, previews and later edits.
+
+A separate design experiment began with type sizes and monospaced numbers. It
+was already calling itself v3.
+
+P45  06:07 saved   Tour pass before the last widget check
+     2.0.0+10   debug   universal   main   199,601,975 bytes
+     TBRN-Companion-tour-2026-12-12-debug.apk
+
+P46  06:26 saved   Widget verification, standard package after the evidence run
+     2.0.0+10   debug   universal   main   85,746,705 bytes
+     app-debug.apk
+
+P47  07:34 saved   Final December 12 tour build
+     2.0.0+10   debug   universal   main   203,062,716 bytes
+     TBRN-Companion-tour-2026-12-12-final-debug.apk
+
+
+2026-12-15   /   The v3 that came before v2
+----------------------------------------------------------------------------
+Instrument Ledger used an independent installation and 3.0.0+30. This was a way
+to try another direction alongside the tour build. It never replaced the public
+app.
+
+P48  08:30 saved   Instrument Ledger, first experiment
+     3.0.0+30   debug   universal   rebuildv3   176,746,077 bytes
+     TBRN-Rebuild-v3-phase1-debug.apk
+
+
+2026-12-17   /   Instrument Ledger, second pass
+----------------------------------------------------------------------------
+Reworked colour roles, chart labels, loading states, press feedback, keyboard
+focus and scaled dock text. Rearranged the main pages, details, Settings,
+Appearance and sheets on the experiment.
+
+On the main line, the earlier universal P41 package went through a separate
+Android 15 check. With data and Wi-Fi off, simulated GPS points reached the
+recording. Killing the process stopped new samples. Reopening recovered the
+active journey. After the trip ended, another simulated fix and a reboot left
+the track unchanged. This covered an emulator run, with no claim about all
+phones.
+
+
+2026-12-18   /   The last Instrument Ledger APK
+----------------------------------------------------------------------------
+The experimental line reached 3.1.0+31. The next day’s work resumed on the 2.0
+line.
+
+P49  19:01 saved   Instrument Ledger, last experiment
+     3.1.0+31   debug   universal   rebuildv3   176,813,565 bytes
+     TBRN-Rebuild-v3-final-debug.apk
+
+
+2026-12-19   /   Why 4011?
+----------------------------------------------------------------------------
+The first Money plan tried List and Tree views, category groups, saved payday
+allocations, named savings pots and investment reserves. Its funding decisions
+followed a purchase through edits, archiving and Trash. Display and budget
+calendars could be chosen separately. Later versions simplified the spending
+flow.
+
+Calendar could look roughly a year ahead. Bills and paydays could recur by day,
+week, month or year. A missing day in a short month used its last day and
+returned to the intended day next time. You could postpone, skip, pause or stop
+a schedule. Marking an item paid created an entry or linked an existing one.
+Planning alone left the balance unchanged. An interrupted save could find the
+original payment again.
+
+The main line moved to 2.0.0+4011, above the earlier x86-64 code of 4010. The
+universal and three architecture-specific debug packages now agreed on the code.
+Ledger, widget and journey fixes went through a verification pass. The day also
+left two further universal debug checksums, one after the planning and Settings
+checks, another after journey and GPS checks.
+
+A test ledger held 19,200 invented expenses across four years. Its first frame
+went from 5,115 ms to 808 ms in the host test. Search went from 6.90 ms to 10.96
+ms and the median drag-and-settle time went from 147 ms to 161 ms. Those figures
+belong to the test setup. They cannot tell us how smooth scrolling felt on a
+phone.
+
+The ledger started laying out later rows on demand. Only the first eight items
+joined the opening animation. A fresh read supplied the month view. The expense
+form could close before looking up a location.
+
+The first edition of this receipt knew the universal 4011 file only by its
+checksum. A second search found the original 176,525,356-byte package. Its
+entire fingerprint matched. The file count went up by one while the number of
+distinct builds stayed put.
+
+P50  13:01 saved   4011 initial verification, universal package recovered
+     2.0.0+4011   debug   universal   main   176,525,356 bytes
+     app-debug.apk
+
+P51  13:03 saved   4011 platform checks
+     2.0.0+4011   debug   ARM64   main   103,065,951 bytes
+     app-arm64-v8a-debug.apk
+
+P52  13:03 saved   4011 platform checks
+     2.0.0+4011   debug   ARMv7   main   82,102,061 bytes
+     app-armeabi-v7a-debug.apk
+
+P53  13:03 saved   4011 platform checks
+     2.0.0+4011   debug   x86-64   main   89,083,378 bytes
+     app-x86_64-debug.apk
+
+R08  report only   Universal debug 2.0.0+4011, phase 1
+
+R09  report only   Universal debug 2.0.0+4011, phase 2
+
+
+2026-12-20   /   Can I afford this before payday?
+----------------------------------------------------------------------------
+Personal search extended across months with date, currency, place and journey
+filters. Trip allowances counted both end days. Favourite routes used the median
+of up to ten recent comparable trips after at least three examples. There was a
+short-lived option for Home alerts outside a journey. The following day removed
+it.
+
+A saved purchase idea could be tested against upcoming bills. In the daily
+spending calculation, assigning Rs. 1,500 towards a Rs. 2,000 bill meant only
+Rs. 500 remained uncovered. On Rs. 6,200 with ten days left, that kept the daily
+amount at Rs. 420. The same bill could no longer take a second bite out of the
+allowance.
+
+Bills, planning and purchase previews came together in the personal ledger.
+Monthly and annual reviews gained printable statements, purchase trails and
+closed allocations. Money released from a plan stopped reappearing in
+carry-forward. Help became searchable at large text sizes. The tutorial used
+sample money to explain a purchase with bills ahead.
+
+Added an outstanding-only packing filter without rearranging the list. Adaptive
+journey recording, offline paths in Patan, commute privacy and a detected-stop
+prompt were added. A stop could wait until editing finished. Unconfirmed stop
+locations stayed out of backups.
+
+Kept trip times clear of the expense shortcut, made compact daily totals
+readable and guarded original photos when image headers were incomplete. Two
+surviving packages straddle a label change.
+
+Search could keep the selected month or look across all dates. Use again started
+a new draft without carrying the previous GPS reading, journey or payer. A
+purchase saved as an idea left the ledger untouched.
+
+P54  12:03 saved   Before the label change
+     2.0.0+4011   debug   universal   main   208,715,163 bytes
+     before-label.apk
+
+P55  12:23 saved   December 20 six-phase review
+     2.0.0+4011   debug   universal   main   208,700,475 bytes
+     TBRN-Companion-v2-debug.apk
+
+
+2026-12-21   /   A road is a guess. The GPS trace is a record.
+----------------------------------------------------------------------------
+Bundled Nepal road data and drew matched roads differently from recorded GPS.
+The map distinguished an outage from a stop. Offline road loading errors became
+visible. Improved recovery of pauses, detours, journey names, pins and trimmed
+routes. Unlinked trip pins stayed separate from saved places.
+
+Retired idle Home geofences on upgrade. Arrival alerts were restricted to live
+journeys. Split expenses sat beside trip spending with a private summary image.
+
+Android could read a receipt total on the device and offer it for review. Ledger
+and Insights gained swipe actions and accessible alternatives. Running balances
+began counting day one. Improved weekly labels, allocation wording, Budget and
+Commute widgets, tutorial skipping and reduced-motion behaviour.
+
+The road display offered two different answers to “Where did I go?” The raw
+recording kept the measured points. A dashed line showed the road match.
+Changing that overlay left the original distance alone.
+
+P56  23:43 saved   Road matching, receipt scanning and Insights round
+     2.0.0+4011   debug   universal   main   253,135,119 bytes
+     TBRN-Companion-v2-Dec21-debug.apk
+
+
+2026-12-22   /   The route plays back
+----------------------------------------------------------------------------
+Overview prioritised due payments and daily tasks, with a voluntary check-in and
+private progress image. Added an On the road row. Category search led to
+personal history and limits without mixing names or currencies. Month
+comparisons put gains and shortfalls on one scale, with a path back to the
+entries.
+
+Recovered quiet GPS feeds and stopped counting the missing time after a stop as
+time spent there. Matched live points against offline roads while preserving the
+recording. Sharing could trim endpoints. Completed journeys gained offline
+replay, scrubbing, holds at stops and accessible steps.
+
+During replay, the marker could wait at a stop or a recording gap. Leaving the
+app paused playback. People using reduced motion could drag through the trip or
+take one step at a time.
+
+P57  01:31 saved   Agenda, check-in and route privacy round
+     2.0.0+4011   debug   universal   main   253,227,797 bytes
+     TBRN-Companion-v2-Dec22-debug.apk
+
+P58  02:00 saved   Agenda, check-in and route privacy round
+     2.0.0+4011   debug   ARM64   main   160,292,280 bytes
+     TBRN-Companion-v2-Dec22-debug-arm64.apk
+
+P59  08:40 saved   Journey replay
+     2.0.0+4011   debug   ARM64   main   160,324,655 bytes
+     TBRN-Companion-v2-replay-arm64-v8a-debug.apk
+
+
+2026-12-23   /   An unlabelled build
+----------------------------------------------------------------------------
+A three-architecture debug package survives between the replay build and
+Fieldbook. Its manifest gives the version and target devices. There is no
+reliable note assigning it a separate feature.
+
+P60  23:20 saved   Unlabelled test copy
+     2.0.0+4011   debug   universal   main   252,226,453 bytes
+     app-debug.apk
+
+
+2026-12-24   /   Fieldbook in the morning, Daypass in the evening
+----------------------------------------------------------------------------
+Fieldbook introduced light and dark palettes, searchable Settings sections,
+nearby dates on Overview and a route-first trip view. It kept unfinished packing
+reachable and separated monthly totals from all-time balances. A filtered ledger
+kept the selected day or month in view.
+
+Daypass tried an agenda, live travel actions and Settings organised by task.
+Both directions got screen comparisons. Another ARM64 package appears four
+minutes before the named Daypass file.
+
+P61  08:18 saved   Fieldbook
+     2.0.0+4011   debug   ARM64   main   160,348,895 bytes
+     TBRN-Companion-Fieldbook-arm64-v8a-debug.apk
+
+P62  18:34 saved   Intermediate ARM64 package, exact change unknown
+     2.0.0+4011   debug   ARM64   main   192,694,122 bytes
+     app-arm64-v8a-debug.apk
+
+P63  18:38 saved   Daypass
+     2.0.0+4011   debug   ARM64   main   160,378,479 bytes
+     TBRN-Companion-Daypass-arm64-v8a-debug.apk
+
+
+2026-12-25   /   Carbon
+----------------------------------------------------------------------------
+Fieldbook and Daypass both tried revisions to money, daily plans, travel,
+packing and preferences. Carbon tried a printed receipt, map, tags and stamps.
+All three stayed experimental.
+
+P64  01:54 saved   Unlabelled multi-architecture test
+     2.0.0+4011   debug   universal   main   179,222,464 bytes
+     app-debug.apk
+
+P65  01:55 saved   Carbon
+     2.0.0+4011   debug   ARM64   main   160,588,823 bytes
+     TBRN-Companion-Carbon-arm64-v8a-debug.apk
+
+
+2026-12-26   /   Five tabs come back together
+----------------------------------------------------------------------------
+The main tabs settled into a shared teal and ivory layout with reachable add
+actions. A main-tabs test carried the surprising manifest version 1.0+1. Its
+date puts it in this redesign.
+
+Added a widget shelf with separate colour, shape and privacy preferences. Road
+and Trace sharing used recorded routes with explicit endpoint consent. Restored
+compact transaction categories. Added the Colour Fan editor and calendar
+artwork. Entering Transactions fed the receipt printer. That last choice lasted
+about two days.
+
+P66  18:53 saved   Five main tabs, temporary version string
+     1.0+1   debug   ARM64   main   160,458,851 bytes
+     Companion-main-tabs-arm64-debug.apk
+
+
+2026-12-27   /   A very long Sunday
+----------------------------------------------------------------------------
+The Add button floated over the ledger. Compact entry returned, scanning reached
+both entry forms, the Places directory returned and the fan could show eight
+categories. The full-month calendar and day summaries got another pass. Journey
+actions moved closer together. Sound and vibration gained controls.
+
+Overview tried 39 pairs of holiday scenes and an offline picker. The selected
+set brought back a snowy village for Christmas and tulips for Women’s Day.
+Birthdays appeared in Calendar. Nepali festival dates could refresh and stay
+available offline. Money planning started following Bikram Sambat month
+boundaries.
+
+Custom islands gained dates, times, conflict choices and animated layers. Themes
+gained eight colour roles. The widget picker exposed colours and the active
+theme. Startup and ledger work accompanied release diagnostics in 4012.
+Vibration controls moved to Appearance in the 4013 round. The floating developer
+panel was temporary.
+
+An unsigned iPhone package also surfaced in the 4013 round. iOS alerts waited
+for permission and active tracking remained visible. iPhone packages are outside
+the APK inventory.
+
+Users could choose a single celebration design or let two versions alternate by
+year. A custom event could share a date with a festival, so the picker needed to
+decide which scene would appear. Imported scenes could animate separate layers
+and style the strip behind Spent and Income.
+
+P67  02:29 saved   Early combined interface test
+     2.0.0+4011   debug   ARM64   main   160,578,253 bytes
+     Companion-ARM64-test.apk
+
+P68  09:22 saved   Places, feedback and compact journey controls round
+     2.0.0+4011   debug   ARM64   main   193,161,978 bytes
+     Companion-ARM64-52a1480.apk
+
+P69  11:34 saved   Holiday preview
+     2.0.0+4011   debug   ARM64   main   193,446,924 bytes
+     Companion-ARM64-Holiday.apk
+
+P70  16:09 saved   Money, BS periods, islands and widgets round
+     2.0.0+4011   debug   ARM64   main   193,555,302 bytes
+     Companion-ARM64-9280c34.apk
+
+P71  17:46 saved   Performance and diagnostics round
+     2.0.0+4012   release   ARM64   main   86,765,429 bytes
+     Companion-ARM64-Release-4012.apk
+
+P72  20:12 saved   Timed and animated imports, Appearance controls
+     2.0.0+4013   release   ARM64   main   86,764,865 bytes
+     Companion-ARM64-Release-4013.apk
+
+
+2026-12-28   /   The debt row that lasted less than an hour
+----------------------------------------------------------------------------
+At 08:55 a pending-debt row sat above the two transaction choices. At 09:09 debt
+creation moved to Bills & paydays. By 09:43 a count badge kept the ledger in
+place. Due items reached Agenda and Calendar. Review got a book icon. The
+practice spotlight moved to the centre.
+
+The theme picker previewed a valley. Scenery could be remembered by theme.
+Classic mountains returned as the default with an optional local day cycle.
+Saved-place cards gained import, preview and backup support. Stillwater,
+Switchbacks and Ginkgo shipped offline. Trip, pack and place controls moved
+closer to the task.
+
+Updated Android touch feedback, added a motor check and remembered the
+preference. Build 4014 fixed calendar handoffs, debt filtering and entry layout.
+The printer now fed paper and blinked on a newly saved transaction. Changing
+tabs or opening the form stayed quiet.
+
+4015 moved Scan receipt to the right edge. The release build had to retain the
+scanner components. Follow-ups handled totals broken across lines, let people
+inspect unrecognised amounts, guarded duplicate saves after location denial and
+restored the first packing prompt. Several packages carried 4015. An unsigned
+iOS build also existed.
+
+The receipt check used a sample with a total of Rs. 565. The scanner proposed
+the amount, the person confirmed it and the form still allowed edits. The paper
+and printer light waited until the entry was saved.
+
+P73  18:05 saved   Calendar, debt and receipt feedback fixes
+     2.0.0+4014   release   ARM64   main   87,096,441 bytes
+     Companion-ARM64-Release-4014.apk
+
+P74  18:59 saved   Before scanner packaging changes
+     2.0.0+4015   release   universal   main   161,304,892 bytes
+     4015-pre-ocr.apk
+
+P75  19:25 saved   Scanner packaging, multi-architecture candidate
+     2.0.0+4015   release   universal   main   161,403,196 bytes
+     TBRN-Companion-v2.0.0.apk
+
+P76  20:06 saved   Test update for the 4014 line
+     2.0.0+4015   release   universal   main   161,522,915 bytes
+     Companion-4015-for-test-4014-only.apk
+
+P77  20:37 saved   ARM64 test update for the 4014 line
+     2.0.0+4015   release   ARM64   main   87,161,977 bytes
+     Companion-ARM64-for-test-4014.apk
+
+
+2026-12-29   /   The download loses almost 39 MB
+----------------------------------------------------------------------------
+Everyday money gained a breakdown. Of Rs. 80,000 in pay, protecting Rs. 10,000
+and spending Rs. 500 left Rs. 69,500 for everyday use. Rs. 11,500 in Home and
+Rs. 58,000 unallocated already accounted for it all. The Rs. 4,500 in Kitchen
+belonged inside Home.
+
+Saved places could be styled during creation. The general map opened on places,
+while a trip opened its own route. Both old and newer shortened Google Maps
+links were supported. After saving a transaction, a nearby place could be linked
+with confirmation. The optional Place timeline kept up to 200 visits locally and
+checked only while the app was open.
+
+Build 4016 offered fixed scenery or daily rotation, with scheduled scenes taking
+priority. Valley cable cars, Windmill fields and Harbour lights joined the
+choices. Design prompts described the text area and spending strip. Journey book
+paired stop details with the recorded route and known stays.
+
+The 4015 ARM64 candidate weighed 87,161,977 bytes. Build 4016 weighed 48,122,525
+bytes, a drop of 44.8%. Compressing road cells and native libraries kept the
+offline roads and brought the next ARM64 package below 50 MB. The
+three-architecture package and the ARM64 file served different devices.
+
+Money plan could fund groups, split savings from a salary, reconcile purchases
+against the ledger and create a category before grouping it. The normal category
+editor reached the group flow. Spending and Savings moved down. Purchase
+estimates accounted for bills and cash shortfalls. Ledger, review and protected
+balances got another reconciliation pass.
+
+Overview followed local daylight. Widget schedules had to accommodate both the
+sun and timed islands. The place form lost a gap. Settings and practice copy got
+shorter. Work on maps, saved-place styling, journey sharing and Android feedback
+included checking again after a return from system settings.
+
+Each theme got its own receipt treatment with Classic still available. The
+louder experiments gave way to smaller changes. Every option kept the torn
+bottom. The chosen light and dark pairs used A for Generic, Dot, Nord,
+Everforest and Catppuccin, B for Fieldbook, and C for Tokyo Night, Rosé Pine,
+Gruvbox and Solitude. Build 4017 preserved this selection.
+
+After 4017, work protected linked packs, unsaved edits and drafts when
+cancelling a replacement journey. Build 4018 added opt-in Android folder
+backups. A first copy saves after permission. Daily, weekly and monthly
+schedules are available. The next file has to read back successfully before the
+previous one is removed.
+
+A second purchase test started with Rs. 6,200 available, Rs. 5,000 assigned to
+Kitchen and Rs. 2,000 due in rent. A Rs. 500 purchase left Rs. 4,500 assigned to
+Kitchen. Only Rs. 3,700 could be spent without dipping into rent. The preview
+and the saved expense needed to agree.
+
+Tests compared 40 receipt images across ten themes and two brightness settings,
+including negative balances. The amount could move to a line of its own on
+narrow phones. Switching from Classic to Match theme kept the printer quiet.
+
+On the paper itself, Fieldbook used a narrow teal line. Dot used dotted figures
+and dividers. Tokyo Night put short blue marks by the rows. Nord marked both
+ends of a rule. Everforest marked the total in green. Rosé Pine doubled the rule
+before the total. Catppuccin used pastel dots, Gruvbox signed rows, Solitude
+fine lines and Generic thermal dashes.
+
+P78  00:18 saved   ARM64 release candidate for the original installation line
+     2.0.0+4015   release   ARM64   main   87,161,977 bytes
+     TBRN-Companion-v2.0.0-arm64.apk
+
+P79  09:15 saved   Compressed roads and libraries, revised Money plan
+     2.0.1+4016   release   ARM64   main   48,122,525 bytes
+     TBRN-Companion-v2.0.1-arm64.apk
+
+P80  19:27 saved   Selected receipts, test signing line
+     2.0.2+4017   release   ARM64   main   48,138,149 bytes
+     TBRN-Companion-2.0.2-4017-CMF-arm64.apk
+
+
+2026-12-30   /   Six packages after midnight
+----------------------------------------------------------------------------
+The restore screen showed what the chosen backup contained. Overview actions
+moved clear of payments. Android packaging could emit a universal APK and
+separate architecture files in the same run. Unsupported 32-bit x86 was excluded
+and the Flutter engine was checked for every advertised architecture.
+
+Six 4018 files survive from 00:11. Two support a separate test signing history.
+An identical version number alone cannot make one signing history update
+another.
+
+Discarding a journey draft used to put its linked packing list at risk. The new
+behaviour removed the link and kept the list. A failed storage operation also
+had to leave unfinished work recoverable.
+
+P81  00:11 saved   Verified folder backups, main distribution set
+     2.0.3+4018   release   universal   main   80,436,588 bytes
+     Companion-2.0.3-universal.apk
+
+P82  00:11 saved   Verified folder backups, main distribution set
+     2.0.3+4018   release   ARMv7   main   47,252,679 bytes
+     app-armeabi-v7a-release.apk
+
+P83  00:11 saved   Verified folder backups, main distribution set
+     2.0.3+4018   release   x86-64   main   48,478,714 bytes
+     app-x86_64-release.apk
+
+P84  00:11 saved   Verified folder backups, main distribution set
+     2.0.3+4018   release   ARM64   main   48,172,893 bytes
+     Companion-2.0.3-arm64.apk
+
+P85  00:11 saved   Verified folder backups, test signing line
+     2.0.3+4018   release   ARM64   main   48,292,304 bytes
+     Companion-2.0.3-CMF-arm64.apk
+
+P86  00:11 saved   Verified folder backups, test signing line
+     2.0.3+4018   release   universal   main   80,557,283 bytes
+     Companion-2.0.3-CMF-universal.apk
+
+
+2026-12-31   /   A new name on the same installation
+----------------------------------------------------------------------------
+TBRN Companion became TBRN Carry. The app title, notifications, backup naming,
+shared reports, gallery labels and festival paths were reviewed. The main
+Android package stayed the same. Two 2.0.4+4019 ARM64 files were kept for
+different signing histories.
+
+An Android 15 emulator upgraded from public 1.2.0 build 5 to 4019. A sample Rs.
+1,250 expense retained its time after a cold restart. Another emulator upgraded
+from test build 4018 and retained a sample salary and the Fieldbook theme. These
+are two specific upgrade checks.
+
+Year-end tests distinguished an annual trip balance from a daily allowance and
+checked the full USD currency suffix. The public release record says December 31
+in UTC.
+
+Relative to the 4015 ARM64 candidate, the public download saved 38,989,652
+bytes. Comparing the two ARM64 files keeps the processor choice constant.
+Comparing a universal file with a single-processor file would exaggerate the
+reduction.
+
+P87  23:30 saved   TBRN Carry, public v2.0.0 download
+     2.0.4+4019   release   ARM64   main   48,172,325 bytes
+     TBRN-Carry-v2.0.0-arm64.apk
+
+P88  23:30 saved   TBRN Carry, separate test update
+     2.0.4+4019   release   ARM64   main   48,292,304 bytes
+     TBRN-Carry-v2.0.0-CMF-arm64.apk
+
+
+2027-01-01   /   Forty-three minutes into the year
+----------------------------------------------------------------------------
+The public v2.0.0 release went live at 00:43 in Nepal. Android reports 2.0.4,
+build 4019. The file had been saved at 23:30 the night before and staged at
+00:05. All three records point to the same 48,172,325 bytes.
+
+The public source and download links now used TBRN Carry. The three earlier
+Companion releases remained available. A later README change and a fresh
+verification run did not create another public APK.
+
+
+03   /   The build room
+=======================
+
+Before the first download   /   2026, Nepal time
+
+These early notes mention Android debug builds. The times are when the work was
+written up. There is no surviving checksum to tell us how many distinct APKs
+those runs produced. The counts are tests reported for each run, never a
+cumulative total.
+
+  09-30 19:29   238   Entry, packing and surface fixes
+  09-30 21:53   390   Shared trip and ledger follow-up
+  10-01 16:57   702   Seven weekday columns, up to six calendar rows
+  10-01 17:07   715   Weekly and monthly limits stop overwriting each other
+  10-01 17:19   726   The arrow that reached September 2046
+  10-01 17:34   735   Search reads the category displayed in each row
+  10-02 05:41     -   Charts, settings and visible budget controls
+  10-02 12:17     -   Second phone walkthrough and its six fixes
+
+On 5 October the recorded asset-compression failure interrupted local Android
+packaging. By 21:50 the full check had built the debug package again. The
+intervening design passes skipped packaging.
+
+Which one was 2.0?
+
+Start with the number after the plus sign. A marketing name alone cannot tell
+you which changes are in an APK. These are the nine late build codes in the
+final stretch. Totals count distinct file fingerprints including the two 4011
+reports. They include test variants.
+
+  4011    22 files  Recording, planning, replay and design experiments
+  4012     1 file   Startup work and diagnostics
+  4013     1 file   Timed scenes and animated imports
+  4014     1 file   Debt, calendar and receipt behaviour
+  4015     5 files  Scanner fixes and multiple update paths
+  4016     1 file   Compressed offline roads and Money plan
+  4017     1 file   Selected receipt styles
+  4018     6 files  Folder backups and processor-specific downloads
+  4019     2 files  Carry rename and the public ARM64 release
+
+The public 4019 download is P87. Its test counterpart is P88. The two files
+share a version name and a processor target. The correct update depends on the
+existing installation’s signing history.
+
+A repeated compile may produce the same file. A saved APK, a build log and a
+successful automated check can also describe one run. These records stay
+separate from the 97 distinct file fingerprints.
+
+Local build logs   /   2026, Nepal time
+
+The following successful output lines survived in local logs. The time belongs
+to the log file. Two or three outputs at the same time can come from one
+command. A generic release filename alone does not prove which processors it
+supported.
+
+  12-04 09:51   First 2.0 notes              release  67.4MB
+  12-04 19:23   Revised 2.0 notes            release  67.4MB
+  12-05 00:46   Third candidate              release  67.4MB
+  12-19 13:01   Initial 4011 check           debug
+  12-19 13:03   4011 split run               armeabi-v7a-debug
+  12-19 13:03   4011 split run               arm64-v8a-debug
+  12-19 13:03   4011 split run               x86_64-debug
+  12-19 21:03   First checks                 debug
+  12-19 21:21   Phase 1 final                debug
+  12-19 22:32   Phase 2 checks               debug
+  12-20 11:14   Initial Android pass         debug
+  12-20 12:03   Before polish                debug
+  12-20 12:24   Final verification           debug
+  12-27 16:09   Islands and widgets          arm64-v8a-debug
+  12-27 17:00   Performance pass             arm64-v8a-release  86.8MB
+  12-27 17:45   Signed performance pass      arm64-v8a-release  86.8MB
+  12-27 19:29   4013 first pass              arm64-v8a-release  86.8MB
+  12-27 20:12   4013 final pass              arm64-v8a-release  86.8MB
+  12-28 18:05   4014                         arm64-v8a-release  87.1MB
+  12-28 18:59   4015 first pass              release  161.3MB
+  12-28 19:08   4015 correction              release  161.3MB
+  12-28 19:25   4015 scanner pass            release  161.4MB
+  12-28 20:37   4015 extra output            release  105.8MB
+  12-28 20:37   4015 split                   arm64-v8a-release  87.2MB
+  12-29 00:17   4015 original signing line   arm64-v8a-release  87.2MB
+  12-29 09:15   4016                         arm64-v8a-release  48.1MB
+  12-29 19:27   4017 receipt selection       arm64-v8a-release  48.1MB
+  12-29 23:18   4018 separate ARM64          arm64-v8a-release  48.2MB
+  12-29 23:29   4018 universal               release  80.4MB
+  12-30 00:09   4018 first joint run         armeabi-v7a-release  47.3MB
+  12-30 00:09   4018 first joint run         arm64-v8a-release  48.2MB
+  12-30 00:09   4018 first joint run         x86_64-release  48.5MB
+  12-30 00:11   4018 final joint run         armeabi-v7a-release  47.3MB
+  12-30 00:11   4018 final joint run         arm64-v8a-release  48.2MB
+  12-30 00:11   4018 final joint run         x86_64-release  48.5MB
+  12-31 23:30   4019                         arm64-v8a-release  48.2MB
+
+One earlier widget run on 12 December failed under memory pressure. The report
+describes a special evidence build followed by the standard P46 file. There is
+no separate fingerprint here for the temporary build. The identical 3 December
+rebuild of P16 also counts once.
+
+Automated checks   /   run start in Nepal time
+
+The older combined check covered multiple steps. The later workflow reported
+Android compilation on its own. A compile could succeed even if the wider test
+run failed. These jobs do not establish new downloadable APKs. A dash means the
+service returned no step result.
+
+  Date and time       Source        Step        Step result  Whole run
+  2026-10-04 23:34    development   combined    success      success
+  2026-10-04 23:58    public        combined    success      success
+  2026-10-05 00:13    public        combined    success      success
+  2026-10-05 00:46    public        combined    success      success
+  2026-10-05 00:58    development   combined    success      success
+  2026-10-05 01:00    public        combined    success      success
+  2026-10-05 01:19    development   combined    success      success
+  2026-10-05 01:19    public        combined    success      success
+  2026-10-05 10:23    development   combined    success      success
+  2026-10-15 15:15    development   combined    success      success
+  2026-10-16 10:19    public        combined    success      success
+  2026-10-16 10:28    development   combined    success      success
+  2026-10-16 10:35    development   combined    success      success
+  2026-10-16 10:35    public        combined    success      success
+  2026-10-24 16:20    development   combined    success      success
+  2026-11-04 08:10    development   combined    failure      failure
+  2026-11-04 09:59    development   combined    success      success
+  2026-11-05 15:04    development   combined    failure      failure
+  2026-11-05 15:08    development   combined    success      success
+  2026-11-05 15:22    development   combined    failure      failure
+  2026-11-19 14:21    development   combined    failure      failure
+  2026-11-20 01:58    development   combined    failure      failure
+  2026-12-27 20:12    development   combined    skipped      failure
+  2026-12-28 20:04    development   combined    skipped      failure
+  2026-12-28 20:07    development   combined    failure      failure
+  2026-12-29 00:20    development   combined    failure      failure
+  2026-12-29 00:58    development   debug APK   -            failure
+  2026-12-29 01:18    development   debug APK   success      success
+  2026-12-29 01:35    development   debug APK   success      failure
+  2026-12-29 19:34    development   debug APK   skipped      cancelled
+  2026-12-29 19:35    development   debug APK   success      success
+  2026-12-29 21:13    development   debug APK   success      failure
+  2026-12-29 23:22    development   debug APK   success      failure
+  2026-12-29 23:54    development   debug APK   cancelled    cancelled
+  2026-12-30 00:06    development   debug APK   cancelled    cancelled
+  2026-12-30 00:11    development   debug APK   success      success
+  2026-12-31 23:22    public        combined    success      success
+  2026-12-31 23:24    development   debug APK   cancelled    cancelled
+  2026-12-31 23:25    public        combined    success      success
+  2026-12-31 23:28    development   debug APK   success      failure
+  2026-12-31 23:44    development   debug APK   cancelled    cancelled
+  2026-12-31 23:50    development   debug APK   success      success
+  2027-01-01 00:43    public        debug APK   cancelled    cancelled
+  2027-01-01 00:46    public        debug APK   success      success
+
+Of 44 automated runs, 28 used the combined check. Nineteen of those passed. Of
+the 16 separate Android steps, nine compiled successfully, five were cancelled,
+one was skipped and one has no recorded result.
+
+04   /   Fingerprints
+=====================
+
+Each SHA-256 value identifies the contents of one file. Signing certificates
+have separate fingerprints. The first 88 come from the APKs. The last nine come
+from historical build reports and release notes, including superseded copies.
+
+P01  db605c384dcf733538f9d352d2928cb758bfc1fb938de70117ad6ff7fb60f6f1
+P02  18c0934e9aa298e7e7ad201a0dd278fb69b144476c8aabee7ad86d25e187d58b
+P03  5c25f2b71932ebe3240e2fda7a0e9e4a577b1a602512335352e7328272544e74
+P04  7f2743d5a38620fd82ac2a458d3016c9feb32d2bc8cf0afe5399db23029c3e2c
+P05  875a1ae0e5ef79b35b4a7b36414648cf230e0bc093025a280194bd9154a5ef41
+P06  e0545e3d482c97bdb71e245f09d60d6a2a5f1bfd53d8cd7d438616744aab603d
+P07  cddd67f2014bd58fa31243b451bccdf0fd9899c56a1aaa19c3d9d4b9361edc1b
+P08  e83af9aff6a36962021218afb5858c9d8f1c9c44935641ffda8c3c8cdecee8e7
+P09  f4dbb1744545928230c594789d9913293f08ae1aa25581e2739d57594de6d1a2
+P10  6fcfbcd58840c57569950baf38ef58a4a4e98c6828651a1591c35d8fbecc5388
+P11  b67ee460fe6688e40d17c0d085ca5761efc17f4003de221de12d5e63df3eb45b
+P12  93a278c6d51d60080df548528de454ab5564e3132b69cdda3bd28c9a72dba644
+P13  22e586c29fb4eb218d379ddf1386df89d4bcff7248ffbce715c57f004f254a30
+P14  2639d2e1f6bf76476af784e9c81f309b5f044c91b51678c0e7f1021893607ca2
+P15  807b8ea746bc815103c310187a2295e5473bf3914859b520badfb6ac2b0c08f7
+P16  dea166e26ea73c779560a2ee09c7f040de8796ccceef46264278877579e1ff1d
+P17  43d4dac39c005ae7a1b2e304180d9d3c93723d48fb82a169813a385ed9070276
+P18  8272a334b96b3a74e0cd50afddb9519f9754b1ef271beca5e24f7c8ecd9843bb
+P19  fb0d3c278b53218cd0370d5c2fda93d3a48a5d8ed06cb0955c9a82fb750a33ae
+P20  a02c7179deb2b4f4a064336310d60712fb9a2f924a0145aba8ccb5c9e04ba27a
+P21  f327650bcaab2b58a672604832313229f5f8593be26a7fbf9ecbdea2a9a8cdb4
+P22  6b0554afa840ae30b8706f1bf9312aebf75d28cea514cf566216acd9e6dca0f1
+P23  6d17f9c0d4dae609d2fdec1fc1905beebd8151f22e11d47cde59f2926026e95d
+P24  7521d98da15174b90145b72d0dd710694af9aa9f2ddd2937b1feab25307a6645
+P25  4cf19bbf154c017d290b2fc19a4f23913b9fe34ca46368b295a365516ef03604
+P26  3a474daad1df790a2707965570412dfb33bf005dc14e7bd5ce34716e8623e2c9
+P27  6cac247f03269ea31d0b5ccd12d9b0aa2bfbce80617edf26861756bc17f11d8b
+P28  ac3a1b464567cc0e3335325e5b39b6c2d7ddedb5c0c7b89bb0a49faf57f8e729
+P29  d0f4e17359dbde850a55a677c8e13787423fe1a70f5d81aeeecbeffec908eead
+P30  1d2f829e1525d7ce425c8c123dcf28d196fa87adc63ce761ef3eb73d0c99307c
+P31  4b7990c17b769fbe65ed0a37cd47dcfa589e023a8657ed45f6c35e555b8c430d
+P32  30fc7ba5c21009f5d1446c4c6f5f31a549032c18d50f70e0435d2f4b8822e687
+P33  96e0ba8074324fd06079ddff7b0601174e71c0745b40c4ecd53e0eb84f344813
+P34  f2c36fa5cfb4a743dfc15aa86e99c40ff9ca257ce95ef43570e5996eda12f953
+P35  b582ba74884071b2303d3f3437973bd874a0f2b020b0b514fa94a4be9d11e4fa
+P36  4156a327343af0f2a2c5990ccff8b61a62a575d21c9f48a5215328cd9a5622bf
+P37  368832dfc9e4f58e02a91178ebcc60e339de089eaf5a9c68fc09e8e18cf48599
+P38  e70b0be6db1e2f5b99313a514e54a599acf9f6b0db435749997439a168b4d297
+P39  d59bfcfb7b050625e8112606a71ce5039ba9fc89802d9d36f9902e0d3ecc0e9b
+P40  9660209c19b862d1d4ed95dc2ae1601cf0c7288ef7aded406bf03e73155fdf5e
+P41  90265a234a5c6bb1a1d8f7594e5211db547ec8e375a9bdfa62b5461926fa4ed3
+P42  93a076fbb83dd1c55e98c2b64287cd3c63975306ecaa2ea2c0171c3e74ba59f2
+P43  709d373b58a01628c46c9f85b37cb1fa5bce9d544d6fb870bacf4f5f7b159615
+P44  088f0b360c984a2db1f17c63ba5e7a97a6a08b6bca155b33b0b02c7a4f4c38cb
+P45  4406136c1b269075e4ea045672a0a712ace3521a534f512ca24dc5a1ac082955
+P46  fd3239a5cb54ff3020e2d41159acc12952704b17e83444f982d22fc9100ed8ab
+P47  0734c9a95b07308d8bb0e97adef56c7a60aa27573664a68b72fd3634dd6984af
+P48  cab3b690534dab63f8b84186cfbd0a674be476a3d46d960ae2a580aada1c2cc8
+P49  1c461095ac25246cd5ca757f75b477c3da5d71dfb18ab5f6f1f637591007b4e6
+P50  bf39c79c579fea4ff1ae412681e640280bb55a0cf6e0645bdb9096b79d89a27c
+P51  43a494aa8796733d5d0eeab93b83a2e832c4f89a1f215e744d580c434287ab1a
+P52  aa93ae90db82423bee8511370935b21fd9921dcf50b9366325a00a90d9695bc4
+P53  8591bcc99c03a1ee53137d3b50f431b167bb8e53f1b27e4c4d1fe6b6335d9361
+P54  a19860cc49e2855637adbfdd869bfbc10e5fd229b4c13be4fac53812b27eabad
+P55  82865ef62d1e140a631ca10d1ab2df4d594c7b7d0013ea9b1732bca9b0862d02
+P56  9db6db003b46df578c971891e49820d3dbd73c49e9a06b92b62fc13a4407051a
+P57  e2bf5dab44ec85128fbb8b99838202a23e5246ee9dfced42492fa4b6244efde4
+P58  49404d949dd30f818978fa64fa0240bed48fc785b2d62ca1c9bd86c81b9ebb59
+P59  df62972cfe6b19eebeab57122b9af8f6ebfd7cf64c8bc2250047c4c2e2b92bf2
+P60  2d1f7d5c355380446403697418729a6e78d2308643b41bac1f5964a8f794d90b
+P61  6ee5ca558fc3ee976d258aa4dbb10459491eecd15f58b2438c8a83d68fdb9fc4
+P62  d34dfdf7109e5837520ce0f0cfbb5fea4fe1d17f27094a20c64d009ae0cc57c2
+P63  869d9efde3fabdbe83eff8b346e5060fbd8ca06aed913c67faa0a6a46cd5645c
+P64  73bc15d0ca6d7361eed0c1394f3e2302e13af3de6aa659a929fdc6fc399f014e
+P65  094eba249f1b52b9b3cbfd918729295dfa58d3de6cf56caa8a9a698066f8cd1c
+P66  c89b67b44314bae75121efbab316e85fed336e8d85457495ae9e5e61f4cfdd0f
+P67  b72855ea9b5422980927fa8a630ce28290d98913602c53dedea3805f5cf287cf
+P68  f6349bf23ac68b31f059993a96b5471688718588e1dcde6b47d05bd923afd3ee
+P69  edb061822575e4d62a0cf50786f531f8ef06ec3d071490ff88183b139a3d6553
+P70  66eaa3403df18e9d09a2497ffeb0998a9af278d510b9ff2bc61c2d3b33f37671
+P71  4837e9cb6cdc6e819083f9a037ed2e175264ddf4870952b0bf15378da916ddc1
+P72  c4a7ea3acb1d142af7c5afc71dddceadd22c93e8016e22e6e717ebd271e673c3
+P73  21ded20fe3582d4a1a286319a2a13a41112ca9cf78b29a7cfc6290fdd1fa920c
+P74  fc9ae44546ded239629b55175ef53fd3ce6aac98eeb6d5d97f7f37362aa2db6c
+P75  b40960df2d9aa55ac839a37fb847a58c7ef932970dd83157271a3d05184df1eb
+P76  4632bb041300068ea2c9e4c88a5bc3a6e1605b6e404cbde07f2bbc6a1716b0b0
+P77  6de70036c1a16129a8372941bf805577114c9e8d07d5dc762dae1ee45be90fa1
+P78  81ec1dd8f6d8d8c4b15f70ad80b09b010e974015bb53162ebba4697e7cd31659
+P79  5c86157786d6ed79731ca47daddde0141723cf90dec9ba8bdc42ea17673da5f1
+P80  d293d715ec4fc2b80686f9545c6aaa894efeee32e9b7d15b5a173c3ca218cc6a
+P81  99c788353d803d237d72199600d32ed382ffcef10922e8d32d8dc34be5d67838
+P82  3f9f4229da47627fa1dbebd9e5f031aff7699fbbfcd5e6d9f1fb4eab26b41ed3
+P83  c7ed8c9e354c1e0e74923e40a05ce01e4bab87994637fabfb764ae333a9fe8e6
+P84  bc6f9d4c6a565dee689e63559368415cff1bb23f7a884849a0ab36c45e0b8dfe
+P85  a128f7f6e5c0bc851e75faf72fff40f20bcdcca03ca9ef6c07cf9f3ed1428d00
+P86  e396bfb38e9c96ce937a481efa4de694a06e368f3989fdfdffa69ba57f390c52
+P87  9e7f9458d5dc803bb725a9c7ad169797dcf43c8b7a1ac47fa9e4846a537ff56a
+P88  e9e62acb966717785ea85a4efd44fceb684d07898bb51d8a5218442df9971044
+R01  daab3a43493e3e323db6f1e00eb2e7cbf4066bf127a68e27e9ed49ccac2be464
+R02  8bd7bb0e3d36909321b634d162e4e6f26bcef53ba9f2bb7d38c3f73d70734f1d
+R03  c342505263f0f4c5b672de5ef94a506b098d0d3b30f9380fc491f9eee6b49557
+R04  c453df698685238832642455ef30214b53101ab70970d79bb65410ca9feb92ec
+R05  ad1f1493b2ad61ebee39d39cd240fa1e71a2833df847ad73f91780cc3f2d51d1
+R06  9cd2862b81be4d9cecb384d255528b0b92fb929539287bf457a62f113e4a943f
+R07  e11d9dbf04db310734d01cbf520324eb1d37dda6fc6147b5174a73c2911fcec5
+R08  af63ef3057eba6d9fa3ceca13304698887d9af7526afe4748463b485e53507ec
+R09  72358a726d61c699d5704035c16a220c88486723aa50b5f6d1eedbc815e0ac13
+
+Coverage ends with the first public Carry release and its README follow-up. This
+diary draws on dated source history across branches, APK manifests and files,
+release assets, archived test notes and Android job records. Deleted,
+overwritten or never archived builds without a surviving record cannot be
+counted. Source-only version changes are kept in the diary.
+
+End of roll. Keep the teeth on the receipt.
+
+  /\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\
